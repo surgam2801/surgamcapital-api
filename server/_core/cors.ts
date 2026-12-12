@@ -27,13 +27,25 @@ function pairedPreviewOrigin(packagerOrigin: string): string | null {
   return url.origin;
 }
 
+/** WEB_APP_ORIGINS: more web origins to allow, separated by commas (for example the Flutter web app). */
+function extraOrigins(): string[] {
+  return (process.env.WEB_APP_ORIGINS ?? "").split(",").map((o) => o.trim()).filter((o) => {
+    try {
+      const url = new URL(o);
+      return (url.protocol === "https:" || url.protocol === "http:") && url.origin === o;
+    } catch {
+      return false;
+    }
+  });
+}
+
 export function trustedExpoWebOrigins(): Set<string> {
   const origins = new Set<string>();
   const packager = configuredOrigin("EXPO_PACKAGER_PROXY_URL");
   const preview = configuredOrigin("EXPO_WEB_PREVIEW_URL");
   // Loopback origins are request-local below. Never put one in this process-wide set: the
   // same starter can also be reached through a remote API host.
-  for (const configured of [packager, preview]) {
+  for (const configured of [packager, preview, ...extraOrigins()]) {
     if (configured && !originHasLoopbackHostname(configured)) origins.add(configured);
   }
   // Backward-compatible production fallback while every runtime starts injecting the explicit
@@ -75,6 +87,9 @@ function configuredLocalExpoWebOrigins(): Set<string> {
     const url = new URL(origin);
     if (url.protocol === "http:" && isLoopbackApiHost(url.hostname)) origins.add(origin);
   }
+  for (const origin of extraOrigins()) {
+    if (origin.startsWith("http:") && originHasLoopbackHostname(origin)) origins.add(origin);
+  }
   return origins;
 }
 
@@ -108,7 +123,7 @@ export function createCorsMiddleware(
     );
     res.header(
       "Access-Control-Allow-Headers",
-      "Content-Type, Accept, Authorization, X-Requested-With",
+      "Content-Type, Accept, Authorization, X-Requested-With, Idempotency-Key",
     );
     res.header("Access-Control-Allow-Credentials", "true");
     if (req.method === "OPTIONS") {

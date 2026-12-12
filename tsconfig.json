@@ -1,15 +1,16 @@
 {
   "compilerOptions": {
     "target": "ESNext",
-    "module": "NodeNext",
-    "moduleResolution": "NodeNext",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
     "esModuleInterop": true,
     "strict": true,
+    "noEmit": true,
     "skipLibCheck": true,
-    "baseUrl": ".",
+    "types": ["node"],
     "paths": {
       "@/*": ["./*"]
     }
   },
-  "include": ["server", "shared", "drizzle", "tests"]
+  "include": ["server", "shared", "drizzle", "tests", "scripts", "*.config.ts"]
 }

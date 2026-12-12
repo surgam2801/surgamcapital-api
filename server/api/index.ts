@@ -1,0 +1,49 @@
+// REST API for the mobile app, under /api/v1. The web app keeps using tRPC under /api/trpc.
+import express, { Router } from "express";
+import { authRouter } from "./auth";
+import { loadConfig, type ApiConfig } from "./config";
+import { openDb } from "./db";
+import type { Deps } from "./deps";
+import { fundsRouter, watchlistRouter } from "./funds";
+import { goalsRouter } from "./goals";
+import { errorHandler, noRoute } from "./http";
+import { investorsRouter } from "./investors";
+import { kycRouter } from "./kyc";
+import { investRouter, ordersRouter } from "./orders";
+import { portfolioRouter } from "./portfolio";
+import { createProviders } from "./providers";
+import { reportsRouter } from "./reports";
+import { sipsRouter } from "./sips";
+import { assistantRouter, contentRouter, supportRouter } from "./support";
+import { webhooksRouter } from "./webhooks";
+
+export function createApiRouter(deps: Deps): Router {
+  const r = Router();
+  r.use((_req, res, next) => {
+    res.set({ "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
+    next();
+  });
+  r.use("/webhooks", webhooksRouter(deps)); // before the JSON parser: signatures cover the raw body
+  r.use(express.json({ limit: "100kb" }));
+  r.use("/auth", authRouter(deps));
+  r.use("/mutual-funds", fundsRouter(deps));
+  r.use("/investors/me/watchlist", watchlistRouter(deps));
+  r.use("/investors/me", investorsRouter(deps));
+  r.use("/onboarding", kycRouter(deps));
+  r.use("/goals", goalsRouter(deps));
+  r.use("/invest", investRouter(deps));
+  r.use("/orders", ordersRouter(deps));
+  r.use("/sips", sipsRouter(deps));
+  r.use("/portfolio", portfolioRouter(deps));
+  r.use("/reports", reportsRouter(deps));
+  r.use("/content", contentRouter(deps));
+  r.use("/assistant", assistantRouter(deps));
+  r.use("/support", supportRouter(deps));
+  r.use(noRoute);
+  r.use(errorHandler);
+  return r;
+}
+
+export function createDeps(config: ApiConfig = loadConfig()): Deps {
+  return { config, db: openDb(config.databaseUrl).db, providers: createProviders(config), now: () => new Date() };
+}

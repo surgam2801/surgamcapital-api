@@ -369,6 +369,8 @@ describe("goals and portfolio", () => {
     const [row] = await h.deps.db.select().from(schemes).where(eq(schemes.amfiCode, "1001"));
     await h.deps.db.insert(goalPlanLines).values({ goalId: Number(goalId), schemeId: row.id, sharePct: "100.00" });
     expect((await get(`/goals/${goalId}/plan`, u.token)).body.data).toEqual([{ schemeId: "1001", schemeName: row.schemeName, assetClass: "Equity", share: 1 }]);
+    expect((await h.call("DELETE", `/goals/${goalId}`, { token: u.token })).status).toBe(200);
+    expect((await get("/goals", u.token)).body.data).toEqual([]);
   });
 
   it("adds up holdings, allocation, chart and tax report", async () => {

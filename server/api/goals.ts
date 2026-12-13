@@ -1,7 +1,7 @@
 import { and, asc, eq, inArray, isNull } from "drizzle-orm";
 import { Router } from "express";
 import { z } from "zod";
-import { goalPlanLines, investmentGoals, recurringPlans, schemes } from "../../drizzle/schema";
+import { goalPlanLines, investmentGoals, orderBaskets, orders, recurringPlans, schemes, transactions } from "../../drizzle/schema";
 import { sipForTarget } from "../../shared/mf/calc";
 import { getScheme } from "../mf/amfi";
 import { me, requireAuth, type Identity } from "./auth";
@@ -47,6 +47,10 @@ async function views(deps: Deps, id: Identity, rows: GoalRow[]) {
       savedAmount: round2(saved),
       monthlySip: sips.filter((p) => p.goalId === g.id).reduce((n, p) => n + instalmentAmount(p, istDate(p.nextRunDate)), 0),
       requiredMonthlySip: Number(g.requiredMonthlySip ?? 0),
+      targetToday: Number(g.targetToday),
+      years: g.years,
+      inflationPct: Number(g.inflationPct),
+      returnPct: Number(g.returnPct),
     };
   });
 }
@@ -93,11 +97,24 @@ async function plan(deps: Deps, id: Identity, goalId: number) {
   );
 }
 
+/** Removes the goal. Money invested for it stays invested, just no longer linked to a goal. */
+async function remove(deps: Deps, id: Identity, goalId: number) {
+  const [goal] = await deps.db.select({ id: investmentGoals.id }).from(investmentGoals).where(and(eq(investmentGoals.id, goalId), eq(investmentGoals.investorId, id.investorId)));
+  if (!goal) throw notFound("That goal");
+  await deps.db.transaction(async (tx) => {
+    for (const table of [orderBaskets, orders, recurringPlans, transactions]) await tx.update(table).set({ goalId: null }).where(eq(table.goalId, goalId));
+    await tx.delete(goalPlanLines).where(eq(goalPlanLines.goalId, goalId));
+    await tx.delete(investmentGoals).where(eq(investmentGoals.id, goalId));
+  });
+  return { deleted: true };
+}
+
 export function goalsRouter(deps: Deps): Router {
   const r = Router();
   r.use(requireAuth(deps));
   r.get("/", handle(async (req) => views(deps, me(req), await deps.db.select().from(investmentGoals).where(eq(investmentGoals.investorId, me(req).investorId)).orderBy(asc(investmentGoals.id)))));
   r.post("/", handle(async (req) => create(deps, me(req), parse(goalInput, req.body)), 201));
+  r.delete("/:id", handle(async (req) => remove(deps, me(req), idParam(req, "That goal"))));
   r.get("/:id/plan", handle(async (req) => plan(deps, me(req), idParam(req, "That goal"))));
   return r;
 }

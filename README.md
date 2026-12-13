@@ -35,6 +35,7 @@ Needs Node 22.5 or later.
 npm install
 cp .env.example .env
 npm run dev       # http://localhost:3000, health check at /api/health
+npm run dev:mock  # the same server with sample investors
 npm test
 npm run check     # type check
 ```
@@ -52,6 +53,47 @@ flutter run \
 
 On the Android emulator use `http://10.0.2.2:3000`. For Flutter web, add its address to `WEB_APP_ORIGINS`.
 Verification codes are printed in the server console; set `DEV_FIXED_OTP` to always get the same one.
+
+## Mock data or real data
+
+| Command | Database | What is in it |
+| --- | --- | --- |
+| `npm run dev:mock` | `.data/api-mock.sqlite`, or `MOCK_DATABASE_URL` | Sample investors, filled on first start (about a minute) |
+| `npm run dev` | `.data/api.sqlite`, or `DATABASE_URL` | Only what people enter. No sample records |
+
+To switch, stop one command and start the other. The code, tables, API and payloads are the same; only
+the database differs, so mock records cannot get into the real one. The mock code (`server/mock/`) is
+not part of the production build.
+
+Every mock password is `Surgam@Mock123` and every verification code is `123456`.
+
+| Username | Use it to test |
+| --- | --- |
+| `priya.nair` | Everything: holdings, family, goals, SIPs (active, paused, stopped, with a failed instalment), orders in every state, switches, nominees, bank accounts, a pending mandate, watchlist, advisor chat |
+| `rohan.nair` | Family view from the other side; ELSS units that are still locked in |
+| `anita.nair` | KYC done but nothing else: empty portfolio, no bank account, no mandate |
+| `new.investor` | KYC from the start |
+| `kyc.review` | KYC under review |
+| `kyc.rejected` | KYC rejected, and trying again |
+
+- **Pending orders.** Priya has one order waiting for payment and two being processed. The background
+  jobs finish them within seconds, as they would for real. `npm run dev:mock -- --hold` switches the
+  jobs off, so they stay as they are. New orders then stay in progress too.
+- **Fresh data.** Dates are counted back from the day the data was made. Run `npm run mock:reset` (with
+  the server stopped) to start again. It clears only the mock database.
+- **How it is made.** `seed.ts` moves a simulated clock through 39 months and calls the REST API as the
+  app does, then runs the normal jobs. Units use the fund's real NAV of that day when the NAV history
+  service answers, and made-up prices when it does not (the log says which funds).
+- **Made-up fund details.** AMFI does not publish expense ratio, riskometer, AUM, minimums, benchmark,
+  fund manager or exit load. Mock mode fills them for every fund with `details_source = 'MOCK'`. The
+  **numbers are not real**. Names and texts say "sample", but the API does not yet flag the numbers.
+- **MySQL.** Set `MOCK_DATABASE_URL` to a database whose name contains "mock", and create its tables
+  first by running `npm run db:migrate` with `DATABASE_URL` set to that address. Not tried on a real MySQL server yet.
+- **Not filled:** risk profiles, compliance alerts, partner payouts, and Hindi or Marathi content. No
+  app screen reads the first three.
+
+Both modes use the stand-in providers below in development. Real SMS, KYC, payments and orders need
+the provider contracts first.
 
 ## Mobile API (`server/api/`)
 
@@ -114,6 +156,7 @@ A new database takes about three hours to fill; until then a fund's returns are 
 | `WEBHOOK_SECRET_<PROVIDER>` | Per provider | Turns on `/webhooks/<provider>` |
 | `WEB_APP_ORIGINS` | No | Extra CORS origins, comma separated |
 | `DEV_FIXED_OTP` | No | Six digits, never in production |
+| `MOCK_DATABASE_URL` | No | Database for `npm run dev:mock`. All its tables are cleared |
 | `INVESTOR_JWT_SECRET`, `SMS_PROVIDER` | Web app | Used by the tRPC API |
 
 If a required setting is missing, the server still starts, but `/api/v1` answers 503 and the log says what is missing.

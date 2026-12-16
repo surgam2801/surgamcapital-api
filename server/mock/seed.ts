@@ -155,6 +155,12 @@ async function run(config: ApiConfig, db: Db, realNow: Date, log: (line: string)
     await call("PUT", "/investors/me/nominees", { nominees: [{ fullName: "Rohan Nair", relationship: "Husband", dateOfBirth: "1985-11-02", sharePct: 100 }] });
     await giveAdvisor("priya.nair");
   });
+  // Recent, because a risk profile lasts 12 months.
+  priya(ago(4, 12), (call) =>
+    call("POST", "/investors/me/risk-profile", {
+      answers: { age: 3, incomeStability: 3, dependants: 3, emergencyFund: 3, emiShare: 3, netWorthShare: 3, experience: 3, marketFall: 3, tradeOff: 3, lossPeriod: 3, objective: 3, swings: 2 },
+    }),
+  );
   priya(addDays(start, 10), (call) => buy(call, "LUMPSUM", [["elss", 50_000]])); // old enough to redeem now
 
   const goals: Record<string, string> = {};

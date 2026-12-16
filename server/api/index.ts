@@ -13,6 +13,7 @@ import { investRouter, ordersRouter } from "./orders";
 import { portfolioRouter } from "./portfolio";
 import { createProviders } from "./providers";
 import { reportsRouter } from "./reports";
+import { riskProfileRouter } from "./riskProfile";
 import { sipsRouter } from "./sips";
 import { assistantRouter, contentRouter, supportRouter } from "./support";
 import { webhooksRouter } from "./webhooks";
@@ -28,6 +29,7 @@ export function createApiRouter(deps: Deps): Router {
   r.use("/auth", authRouter(deps));
   r.use("/mutual-funds", fundsRouter(deps));
   r.use("/investors/me/watchlist", watchlistRouter(deps));
+  r.use("/investors/me/risk-profile", riskProfileRouter(deps));
   r.use("/investors/me", investorsRouter(deps));
   r.use("/onboarding", kycRouter(deps));
   r.use("/goals", goalsRouter(deps));

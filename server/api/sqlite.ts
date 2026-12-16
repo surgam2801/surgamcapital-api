@@ -57,6 +57,13 @@ function createTable(table: MySqlTable): string[] {
   return out;
 }
 
+/** A local file made before a column was added gets the new table, but only if the old one is empty. */
+function dropIfOutdated(db: Database, table: string, columns: string[]) {
+  const have = (db.prepare(`PRAGMA table_info(\`${table}\`)`).all() as { name: string }[]).map((c) => c.name);
+  if (!have.length || columns.every((c) => have.includes(c))) return;
+  if (!db.prepare(`SELECT 1 FROM \`${table}\` LIMIT 1`).all().length) db.exec(`DROP TABLE \`${table}\``);
+}
+
 /** Drizzle writes `default` for omitted columns in MySQL inserts; SQLite has no such keyword. */
 function replaceDefaults(sql: string, defaults: Map<string, Map<string, string | null>>): string {
   const head = /^insert (?:or ignore )?into `([^`]+)` \(([^)]*)\) values /i.exec(sql);
@@ -109,6 +116,7 @@ export function createSqlitePool(file: string, schema: Record<string, unknown>) 
     if (!is(t, MySqlTable)) continue;
     const cfg = getTableConfig(t);
     defaults.set(cfg.name, new Map(cfg.columns.map((c) => [c.name, defaultLiteral(c)])));
+    dropIfOutdated(db, cfg.name, cfg.columns.map((c) => c.name));
     for (const ddl of createTable(t)) db.exec(ddl);
   }
 

@@ -130,13 +130,15 @@ export const nominees = mysqlTable("nominees", {
 export const riskProfiles = mysqlTable("risk_profiles", {
   id: int("id").autoincrement().primaryKey(),
   investorId: int("investor_id").notNull(),
-  score: int("score").notNull(), // 1 to 99 (Surgam Risk Number)
-  tier: mysqlEnum("tier", ["CONSERVATIVE", "MODERATE", "GROWTH", "AGGRESSIVE"]).notNull(),
-  responsesJson: json("responses_json").notNull(),
-  version: int("version").default(1).notNull(),
+  capacityScore: int("capacity_score").notNull(), // 6 to 24: the loss the finances can bear
+  toleranceScore: int("tolerance_score").notNull(), // 6 to 24: the loss the investor can stomach
+  score: int("score").notNull(), // the lower of the two; decides the tier
+  tier: mysqlEnum("tier", ["CONSERVATIVE", "MODERATE", "MODERATELY_AGGRESSIVE", "AGGRESSIVE"]).notNull(),
+  responsesJson: json("responses_json").notNull(), // the 12 answers, 1 to 4 each
+  version: int("version").default(1).notNull(), // of the questionnaire
   expiresAt: timestamp("expires_at").notNull(), // 12-month expiry (ONB-08)
   createdAt: timestamp("created_at").defaultNow().notNull(),
-});
+}, (t) => [index("risk_profiles_investor_idx").on(t.investorId)]); // every retake is kept; the newest counts
 
 export const dpdpConsentStore = mysqlTable("dpdp_consent_store", {
   id: int("id").autoincrement().primaryKey(),

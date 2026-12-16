@@ -89,8 +89,8 @@ Every mock password is `Surgam@Mock123` and every verification code is `123456`.
   **numbers are not real**. Names and texts say "sample", but the API does not yet flag the numbers.
 - **MySQL.** Set `MOCK_DATABASE_URL` to a database whose name contains "mock", and create its tables
   first by running `npm run db:migrate` with `DATABASE_URL` set to that address. Not tried on a real MySQL server yet.
-- **Not filled:** risk profiles, compliance alerts, partner payouts, and Hindi or Marathi content. No
-  app screen reads the first three.
+- **Not filled:** compliance alerts, partner payouts, and Hindi or Marathi content. No app screen reads
+  the first two.
 
 Both modes use the stand-in providers below in development. Real SMS, KYC, payments and orders need
 the provider contracts first.
@@ -104,6 +104,7 @@ Replies are `{ success, message, data, timestamp }`, or `{ success: false, error
 | `/auth` | `auth.ts`, `otp.ts` | Register, sign in, verification codes, token refresh, password reset |
 | `/mutual-funds` | `funds.ts`, `fundData.ts` | Browse, search, compare, details, NAV history, returns |
 | `/investors/me/watchlist` | `funds.ts` | Saved funds |
+| `/investors/me/risk-profile` | `riskProfile.ts` | Risk questionnaire, the resulting profile, and the model portfolio for each goal |
 | `/onboarding` | `kyc.ts` | KYC application, Aadhaar code, selfie, submission |
 | `/investors/me` | `investors.ts` | Profile, language and theme, bank accounts, mandates, nominees |
 | `/invest`, `/orders` | `orders.ts` | Order options, order code, lump sum, SIP, redemption, order status |

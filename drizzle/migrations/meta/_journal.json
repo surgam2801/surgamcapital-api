@@ -15,6 +15,13 @@
       "when": 1797071405574,
       "tag": "0001_mobile_backend",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "5",
+      "when": 1797403553212,
+      "tag": "0002_risk_profile_scores",
+      "breakpoints": true
     }
   ]
 }

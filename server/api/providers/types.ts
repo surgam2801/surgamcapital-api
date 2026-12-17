@@ -30,6 +30,8 @@ export interface BankProvider {
 }
 
 export interface MandateProvider {
+  /** Mandate types this provider can register. Absent means both. */
+  readonly supportedTypes?: ReadonlyArray<"UPI_AUTOPAY" | "E_NACH">;
   create(input: { reference: string; type: "UPI_AUTOPAY" | "E_NACH"; maxAmount: number }): Promise<{ providerRef: string; status: "PENDING" | "ACTIVE"; umrn?: string; authorisationUrl?: string }>;
 }
 
@@ -51,9 +53,12 @@ export interface ExchangeProvider {
    * own order numbers (BSE StAR MF). False, or absent, when the money is collected first.
    */
   readonly paymentAfterOrder?: boolean;
+  /** Where this exchange differs from the defaults in capabilities.ts. */
+  readonly capabilities?: import("../capabilities").CapabilityOverrides;
   /** Must be safe to repeat: the same `orderNumber` never places two orders. */
   submit(order: ExchangeOrder): Promise<{ status: "ACCEPTED" | "REJECTED"; exchangeRef: string; reason?: string }>;
-  status(order: ExchangeOrder): Promise<{ status: "PENDING" } | { status: "REJECTED"; reason: string } | { status: "ALLOTTED"; allotment: Allotment }>;
+  // `authUrl`: the page where the investor confirms the order with the fund house (a one-time code).
+  status(order: ExchangeOrder): Promise<{ status: "PENDING"; authUrl?: string } | { status: "REJECTED"; reason: string } | { status: "ALLOTTED"; allotment: Allotment }>;
 }
 
 export type ExchangeOrder = { orderNumber: string; schemeCode: string; side: "BUY" | "SELL"; amount: number | null; units: number | null; folioNumber: string | null; investorId: number };

@@ -5,10 +5,12 @@ import { holdings, investmentGoals, investorProfiles, orderBaskets, orders, otpC
 import { getScheme } from "../mf/amfi";
 import { audit, requestInfo, type RequestInfo } from "./audit";
 import { me, requireAuth, type Identity } from "./auth";
+import { capabilitiesOf } from "./capabilities";
 import { canonical, reference, sha256 } from "./crypto";
 import { addBusinessDays, addMonths, istDate, istMidnight, nextSipDate } from "./dates";
 import { insertId, isDuplicate, type Tx } from "./db";
 import type { Deps } from "./deps";
+import { hasExchangeProfile, requireClientProfile } from "./exchangeProfile";
 import { browseGroup, isExchangeTraded, schemeClass } from "./fundData";
 import { schemeRow } from "./funds";
 import { ApiError, handle, invalid, notFound, pageOf, pageQuery, parse } from "./http";
@@ -58,7 +60,9 @@ type Redemption = Awaited<ReturnType<typeof prepareRedemption>>;
 
 async function preparePurchase(deps: Deps, id: Identity, input: z.infer<typeof purchase>) {
   await requireKyc(deps.db, id.userId);
+  await requireClientProfile(deps, id.investorId);
   const isSip = input.mode === "SIP";
+  if (isSip && input.annualStepUpPercent > 0 && !capabilitiesOf(deps).sip.stepUp) throw invalid("A yearly increase is not available for SIPs right now. Start the SIP without it.");
   if (isSip && !input.sipDay) throw invalid("Choose a SIP date from 1 to 28.");
   if (new Set(input.lines.map((l) => l.schemeId)).size !== input.lines.length) throw invalid("Each fund can appear only once in an order.");
 
@@ -107,6 +111,7 @@ async function preparePurchase(deps: Deps, id: Identity, input: z.infer<typeof p
 
 async function prepareRedemption(deps: Deps, id: Identity, input: z.infer<typeof redemption>) {
   await requireKyc(deps.db, id.userId);
+  await requireClientProfile(deps, id.investorId);
   const [row] = await deps.db
     .select({ h: holdings, s: schemes })
     .from(holdings)
@@ -338,12 +343,26 @@ async function views(deps: Deps, baskets: Basket[]) {
           allottedNav: n(o.allottedNav),
           allottedAmount: n(o.allottedAmount),
           allottedOn: o.allottedOn,
+          // Where to confirm the order with the fund house, while it waits for that.
+          authUrl: ["SUBMITTED", "ACCEPTED"].includes(o.exchangeStatus) ? o.authUrl : null,
         })),
     };
   });
 }
 
 const NOT_SET_UP = "Not set up yet";
+
+/** What the connected exchange allows, so the app shows only choices that will work. */
+async function exchangeSetup(deps: Deps, id: Identity) {
+  const c = capabilitiesOf(deps);
+  return {
+    profileRequired: c.requiresClientProfile,
+    profileComplete: !c.requiresClientProfile || (await hasExchangeProfile(deps.db, id.investorId)),
+    payAfterOrder: c.paymentAfterOrder,
+    sip: c.sip,
+    mandateTypes: c.mandateTypes.map((t) => (t === "E_NACH" ? "ENACH" : t)),
+  };
+}
 
 async function setup(deps: Deps, id: Identity) {
   const options = await paymentOptions(deps.db, id.investorId);
@@ -363,6 +382,7 @@ async function setup(deps: Deps, id: Identity) {
     advisorName: advisor.name,
     advisorArn: advisor.arn,
     minimums: MINIMUM,
+    exchange: await exchangeSetup(deps, id),
   };
 }
 

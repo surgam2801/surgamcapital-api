@@ -10,10 +10,11 @@ import { Router } from "express";
 import { z } from "zod";
 import { investorExchangeProfiles, investorProfiles } from "../../drizzle/schema";
 import { audit } from "./audit";
+import { capabilitiesOf } from "./capabilities";
 import { me, requireAuth, type Identity } from "./auth";
 import { isDuplicate, type Conn } from "./db";
 import type { Deps } from "./deps";
-import { handle, invalid, parse } from "./http";
+import { ApiError, handle, invalid, parse } from "./http";
 import { requireKyc } from "./investors";
 
 type Row = typeof investorExchangeProfiles.$inferSelect;
@@ -106,6 +107,12 @@ function view(r: Row) {
 export async function hasExchangeProfile(db: Conn, investorId: number): Promise<boolean> {
   const [row] = await db.select({ id: investorExchangeProfiles.id }).from(investorExchangeProfiles).where(eq(investorExchangeProfiles.investorId, investorId));
   return Boolean(row);
+}
+
+/** Refuses the action when the exchange needs the About you details and the investor has not given them. */
+export async function requireClientProfile(deps: Deps, investorId: number): Promise<void> {
+  if (!capabilitiesOf(deps).requiresClientProfile) return;
+  if (!(await hasExchangeProfile(deps.db, investorId))) throw new ApiError(409, "PROFILE_INCOMPLETE", "Tell us a little more about you before you invest. It takes a minute.");
 }
 
 async function current(deps: Deps, id: Identity) {

@@ -181,6 +181,10 @@ export async function pollOrders(deps: Deps): Promise<void> {
   for (const o of await openOrders(deps, "SENT")) {
     try {
       const r = await deps.providers.exchange.status(o.exchange);
+      if (r.status === "PENDING" && o.kind === "order") {
+        // Keeps the page for confirming with the fund house, and drops it once the exchange no longer asks.
+        await deps.db.update(orders).set({ authUrl: r.authUrl ?? null }).where(eq(orders.id, o.id));
+      }
       if (r.status === "REJECTED") await applyRejection(deps, o.exchange.orderNumber, r.reason);
       if (r.status === "ALLOTTED") await applyAllotment(deps, o.exchange.orderNumber, "EXCHANGE", r.allotment);
     } catch (err) {

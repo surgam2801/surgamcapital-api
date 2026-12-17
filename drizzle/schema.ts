@@ -154,6 +154,8 @@ export const bankAccounts = mysqlTable("bank_accounts", {
   pennyDropStatus: mysqlEnum("penny_drop_status", ["PENDING", "VERIFIED", "FAILED", "MISMATCH"]).default("PENDING").notNull(),
   pennyDropNameMatchScore: decimal("penny_drop_name_match_score", { precision: 5, scale: 2 }),
   isPrimary: boolean("is_primary").default(true).notNull(),
+  // When this account was registered with the exchange. Empty until then.
+  exchangeSyncedAt: timestamp("exchange_synced_at"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 }, (t) => [uniqueIndex("bank_accounts_investor_hash_uq").on(t.investorId, t.accountHash)]);
 
@@ -327,6 +329,8 @@ export const orders = mysqlTable("orders", {
   basketId: int("basket_id"), // empty for orders created outside the app
   goalId: int("goal_id"),
   exchangeRefId: varchar("exchange_ref_id", { length: 64 }),
+  // Where the investor confirms this order with the fund house. Set while the exchange waits for it.
+  authUrl: varchar("auth_url", { length: 512 }),
   investorId: int("investor_id").notNull(),
   partnerId: int("partner_id"),
   folioId: int("folio_id"),

@@ -96,7 +96,7 @@ describe("payment setup", () => {
     expect((await post("/investors/me/bank-accounts", token, body)).body.error.code).toBe("KYC_REQUIRED");
     const u = await investor(h);
     const r = await post("/investors/me/bank-accounts", u.token, body);
-    expect([r.status, r.body.data]).toEqual([201, { id: expect.any(String), bankName: "HDFC Bank", maskedAccount: "••6789", ifsc: "HDFC0001234", accountType: "SAVINGS", verificationStatus: "VERIFIED", isPrimary: false }]);
+    expect([r.status, r.body.data]).toEqual([201, { id: expect.any(String), bankName: "HDFC Bank", maskedAccount: "••6789", ifsc: "HDFC0001234", accountType: "SAVINGS", verificationStatus: "VERIFIED", isPrimary: false, exchangeStatus: "NOT_REQUIRED" }]);
     expect((await post("/investors/me/bank-accounts", u.token, body)).body.data.id).toBe(r.body.data.id);
     const failed = await post("/investors/me/bank-accounts", u.token, { ...body, accountNumber: "50100123459999" });
     expect(failed.body.data.verificationStatus).toBe("MISMATCH");

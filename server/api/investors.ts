@@ -3,6 +3,7 @@ import { Router } from "express";
 import { z } from "zod";
 import { bankAccounts, familyGroupMembers, investorProfiles, kycApplications, mandates, nominees, partnerProfiles, users } from "../../drizzle/schema";
 import { audit } from "./audit";
+import { capabilitiesOf } from "./capabilities";
 import { me, requireAuth, type Identity } from "./auth";
 import { encryptText, keyedHash, maskAccount, maskMobile, maskPan, reference } from "./crypto";
 import { ageOn, isRealDate, istDate } from "./dates";
@@ -76,7 +77,10 @@ const shortBank = (name: string) => name.replace(/ Bank$/i, "");
 export const bankLabel = (b: BankRow) => `${shortBank(b.bankName)} ${b.accountNumberMasked}`;
 const MANDATE_LABEL = { UPI_AUTOPAY: "UPI AutoPay", E_NACH: "eNACH" } as const;
 
-const bankView = (b: BankRow) => ({
+/** NOT_REQUIRED when the exchange does not need our accounts registered; otherwise SYNCED or PENDING. */
+const exchangeState = (deps: Deps, b: BankRow) => (!capabilitiesOf(deps).requiresClientProfile ? "NOT_REQUIRED" : b.exchangeSyncedAt ? "SYNCED" : "PENDING");
+
+const bankView = (deps: Deps, b: BankRow) => ({
   id: String(b.id),
   bankName: b.bankName,
   maskedAccount: b.accountNumberMasked,
@@ -84,6 +88,7 @@ const bankView = (b: BankRow) => ({
   accountType: b.accountType,
   verificationStatus: b.pennyDropStatus,
   isPrimary: b.isPrimary,
+  exchangeStatus: exchangeState(deps, b),
 });
 
 const bankInput = z.object({
@@ -99,7 +104,7 @@ async function addBank(deps: Deps, id: Identity, input: z.infer<typeof bankInput
   const accountHash = keyedHash(deps.config.hashKey, "bank", input.ifsc, input.accountNumber);
   const mine = eq(bankAccounts.investorId, id.investorId);
   const [existing] = await deps.db.select().from(bankAccounts).where(and(mine, eq(bankAccounts.accountHash, accountHash)));
-  if (existing?.pennyDropStatus === "VERIFIED") return bankView(existing);
+  if (existing?.pennyDropStatus === "VERIFIED") return bankView(deps, existing);
 
   const check = await deps.providers.bank.verifyAccount({ accountNumber: input.accountNumber, ifsc: input.ifsc, holderName: user.name ?? "" });
   const values = {
@@ -134,7 +139,7 @@ async function addBank(deps: Deps, id: Identity, input: z.infer<typeof bankInput
   });
   await audit(deps.db, id, "BANK_ACCOUNT_ADDED", "bank_accounts", accountId, { status: check.status });
   const [row] = await deps.db.select().from(bankAccounts).where(eq(bankAccounts.id, accountId));
-  return bankView(row);
+  return bankView(deps, row);
 }
 
 type MandateRow = typeof mandates.$inferSelect;
@@ -163,6 +168,7 @@ async function addMandate(deps: Deps, id: Identity, input: z.infer<typeof mandat
   if (!bank) throw notFound("That bank account");
   if (bank.pennyDropStatus !== "VERIFIED") throw new ApiError(409, "BANK_NOT_VERIFIED", "This bank account is not verified yet.");
   const type = input.type === "ENACH" ? "E_NACH" : "UPI_AUTOPAY";
+  if (!capabilitiesOf(deps).mandateTypes.includes(type)) throw invalid(`${MANDATE_LABEL[type]} is not available right now. ${type === "UPI_AUTOPAY" ? "Choose eNACH instead." : "Choose UPI AutoPay instead."}`);
   const result = await deps.providers.mandate.create({ reference: reference("SC-MND"), type, maxAmount: input.maxAmount });
   const mandateId = insertId(
     await deps.db.insert(mandates).values({
@@ -283,7 +289,7 @@ export function investorsRouter(deps: Deps): Router {
   }));
   r.get("/bank-accounts", handle(async (req) => {
     const rows = await deps.db.select().from(bankAccounts).where(eq(bankAccounts.investorId, me(req).investorId)).orderBy(desc(bankAccounts.isPrimary), bankAccounts.id);
-    return { items: rows.map(bankView) };
+    return { items: rows.map((b) => bankView(deps, b)) };
   }));
   r.post("/bank-accounts", handle((req) => addBank(deps, me(req), parse(bankInput, req.body)), 201));
   r.get("/mandates", handle(async (req) => {

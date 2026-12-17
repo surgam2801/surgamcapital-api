@@ -50,6 +50,13 @@
       "when": 1797527858318,
       "tag": "0006_bse_requests",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "5",
+      "when": 1797528763219,
+      "tag": "0007_exchange_capabilities",
+      "breakpoints": true
     }
   ]
 }

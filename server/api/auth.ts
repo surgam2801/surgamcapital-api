@@ -17,9 +17,12 @@ const ISSUER = "surgamcapital-api";
 const AUDIENCE = "surgamcapital-mobile";
 
 export type Identity = { userId: number; role: string; investorId: number; sessionId: number };
-declare module "express-serve-static-core" {
-  interface Request {
-    identity?: Identity;
+// Global augmentation: it also resolves with pnpm, which hides express-serve-static-core from this package.
+declare global {
+  namespace Express {
+    interface Request {
+      identity?: Identity;
+    }
   }
 }
 

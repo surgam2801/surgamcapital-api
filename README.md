@@ -142,6 +142,46 @@ servers doing the same work.
 Fund returns are worked out from NAV history and kept in `scheme_returns`, 20 funds a minute at most.
 A new database takes about three hours to fill; until then a fund's returns are fetched when it is first viewed.
 
+## Fund scoring and the approved shelf
+
+Every fund is scored against the others in its category, from live data. The rules and weights are in
+`server/api/fundScore.ts`. A background job makes a new draft every week; only a person can sign one off.
+
+```bash
+npm run shelf -- score                                # score from live data now (about 3 minutes)
+npm run shelf -- facts facts.csv --as-of 2026-11-30   # load the numbers that have no live source
+npm run shelf -- approve 3 --by "Full Name"           # sign off draft 3; lasts three months
+npm run shelf -- show                                 # the shelf in use
+npm run shelf -- score tests/api/fund-sheet.tsv       # score a sheet instead (this one is a sample)
+```
+
+| Number | Source |
+| --- | --- |
+| Track record, consistency, Sortino, downside capture, information ratio | NAV history to the last complete month |
+| TER | AMFI, daily figures |
+| AUM | AMFI, average of the last published quarter |
+| Benchmark | `benchmark_index_values`, once it has three years of index values. Until then, index funds stand in |
+| Manager tenure, top-10 weight, credit quality, duration gap, style drift | `fund_facts`. **No free source**: load a sheet, or connect a data provider to the table |
+
+- **Missing numbers** are never guessed. The fund gets a provisional score over the factors it has, if they
+  make up at least half of the weight, and cannot go on the shelf. Until `fund_facts` is filled, no fund
+  can. Facts older than 120 days count as missing.
+- **A source that is down** stops the run. No draft is made from half the data, and the job tries again
+  within the hour.
+- **The facts sheet** is a CSV, or tab-separated text copied from a spreadsheet. Columns: `Fund name`,
+  `SEBI category`, `AMFI code` (the Regular Growth plan), `Mgr tenure` (years), `Top-10 weight` (%),
+  `Style drift` (Yes or No), and for debt funds `Credit quality` (% AAA or sovereign) and `Duration gap`
+  (years outside the range the category allows, 0 when inside). Other columns are ignored.
+- **Not scored:** hybrid, index and other funds, which have no factors, and from live data also sectoral and
+  thematic funds, which have no common benchmark.
+- **Track record** starts in April 2006 at the earliest, and at the merger for a fund that got a new code.
+- **Recommendations** must use `approvedShelf()` in `server/api/shelf.ts`. It is empty when no approval is
+  in force. Nothing calls it yet.
+- **In the app,** Profile > Fund scoring shows the newest run, from `GET /api/v1/fund-review`. This is
+  temporary and for development only: release builds hide it and a production server does not have the
+  address. It needs a staff sign-in before anybody else can use it.
+- The script uses the development database. Elsewhere, set the environment and run `npx tsx server/shelf.ts`.
+
 ## Environment
 
 | Name | Needed | Meaning |

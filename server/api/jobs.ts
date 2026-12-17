@@ -6,6 +6,7 @@ import type { Deps } from "./deps";
 import { refreshReturns } from "./funds";
 import { refreshReviews } from "./kyc";
 import { pollOrders, pollPayments, submitQueued } from "./settlement";
+import { refreshLiveDraft } from "./shelf";
 import { runDueSips } from "./sips";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -50,13 +51,13 @@ export async function runJobs(deps: Deps): Promise<void> {
 }
 
 /** Runs `work` again and again, on one server at a time. Returns a function that stops it. */
-function repeat(deps: Deps, name: string, everyMs: number, work: () => Promise<void>): () => void {
+function repeat(deps: Deps, name: string, everyMs: number, work: () => Promise<void>, lockMs = 10 * 60_000): () => void {
   let running = false;
   const tick = async () => {
     if (running) return;
     running = true;
     try {
-      if (!(await acquire(deps, name, 10 * 60_000))) return;
+      if (!(await acquire(deps, name, lockMs))) return;
       await work();
       await deps.db.update(jobLocks).set({ lockedUntil: new Date(deps.now().getTime() - 2000) }).where(eq(jobLocks.name, name));
     } catch (err) {
@@ -78,6 +79,8 @@ export function startJobs(deps: Deps): () => void {
   const stops = [
     repeat(deps, "main", every, () => runJobs(deps)),
     repeat(deps, "returns", Math.max(every, 60_000), () => refreshReturns(deps)),
+    // Looks once an hour, and works once a week. A run can take many minutes.
+    repeat(deps, "fund scores", 60 * 60_000, () => refreshLiveDraft(deps), 60 * 60_000),
   ];
   return () => stops.forEach((stop) => stop());
 }

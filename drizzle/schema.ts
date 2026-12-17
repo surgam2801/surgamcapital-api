@@ -633,6 +633,42 @@ export const schemeRecommendations = mysqlTable("scheme_recommendations", {
   createdAt: timestamp("created_at").defaultNow().notNull(),
 }, (t) => [index("scheme_recommendations_scheme_idx").on(t.schemeId)]);
 
+// One quarterly fund review. Approving it makes its shelf the only funds that may be recommended.
+export const shelfReviews = mysqlTable("shelf_reviews", {
+  id: int("id").autoincrement().primaryKey(),
+  sourceName: varchar("source_name", { length: 255 }).notNull(), // the file the numbers came from
+  status: mysqlEnum("status", ["DRAFT", "APPROVED"]).default("DRAFT").notNull(),
+  approvedBy: varchar("approved_by", { length: 255 }), // a name: staff have no sign-in yet
+  approvedAt: timestamp("approved_at"),
+  validTo: date("valid_to", { mode: "string" }),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+});
+
+// Every fund in a review, also those that failed, so a decision can be explained later.
+export const fundScores = mysqlTable("fund_scores", {
+  id: int("id").autoincrement().primaryKey(),
+  reviewId: int("review_id").notNull(),
+  amfiCode: varchar("amfi_code", { length: 32 }),
+  fundName: varchar("fund_name", { length: 255 }).notNull(),
+  category: varchar("category", { length: 64 }).notNull(),
+  model: mysqlEnum("model", ["EQUITY", "DEBT"]).notNull(),
+  measuresJson: json("measures_json").notNull(),
+  percentilesJson: json("percentiles_json").notNull(), // 100 is the best in the category
+  failuresJson: json("failures_json").notNull(),
+  score: decimal("score", { precision: 5, scale: 2 }), // 0 to 100; empty when a factor is missing
+  categoryRank: int("category_rank"), // among the funds that pass every filter
+  onShelf: boolean("on_shelf").default(false).notNull(),
+}, (t) => [index("fund_scores_review_idx").on(t.reviewId)]);
+
+// What no free source publishes: manager tenure, portfolio and style. Loaded from a sheet for now; a
+// data provider can fill the same table.
+export const fundFacts = mysqlTable("fund_facts", {
+  amfiCode: varchar("amfi_code", { length: 32 }).primaryKey(),
+  factsJson: json("facts_json").notNull(),
+  sourceName: varchar("source_name", { length: 255 }).notNull(),
+  asOf: date("as_of", { mode: "string" }).notNull(),
+});
+
 // Feeds "Advisor service share" on the fund page.
 export const schemeCommissionRates = mysqlTable("scheme_commission_rates", {
   id: int("id").autoincrement().primaryKey(),

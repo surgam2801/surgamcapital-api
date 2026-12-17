@@ -8,6 +8,7 @@
     "dev": "cross-env PORT=3000 NODE_ENV=development EXPO_WEB_PREVIEW_URL=http://localhost:8081 tsx watch server/_core/index.ts",
     "dev:mock": "cross-env PORT=3000 NODE_ENV=development EXPO_WEB_PREVIEW_URL=http://localhost:8081 tsx server/mock/start.ts",
     "mock:reset": "cross-env NODE_ENV=development tsx server/mock/start.ts --reset",
+    "shelf": "cross-env NODE_ENV=development tsx server/shelf.ts",
     "test": "vitest run",
     "build": "esbuild server/_core/index.ts --platform=node --packages=external --bundle --format=esm --outdir=dist",
     "start": "cross-env NODE_ENV=production node dist/index.js",

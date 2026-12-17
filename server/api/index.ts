@@ -14,6 +14,7 @@ import { portfolioRouter } from "./portfolio";
 import { createProviders } from "./providers";
 import { reportsRouter } from "./reports";
 import { riskProfileRouter } from "./riskProfile";
+import { fundReviewRouter } from "./shelf";
 import { sipsRouter } from "./sips";
 import { assistantRouter, contentRouter, supportRouter } from "./support";
 import { webhooksRouter } from "./webhooks";
@@ -33,6 +34,8 @@ export function createApiRouter(deps: Deps): Router {
   r.use("/investors/me", investorsRouter(deps));
   r.use("/onboarding", kycRouter(deps));
   r.use("/goals", goalsRouter(deps));
+  // For now any signed-in user may open this, so it must not exist outside development.
+  if (deps.config.isLocal) r.use("/fund-review", fundReviewRouter(deps));
   r.use("/invest", investRouter(deps));
   r.use("/orders", ordersRouter(deps));
   r.use("/sips", sipsRouter(deps));

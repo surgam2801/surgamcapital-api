@@ -93,6 +93,51 @@ export const investorProfiles = mysqlTable("investor_profiles", {
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 
+// What an exchange needs to know about the investor beyond KYC (occupation, income, address, FATCA answers).
+// Values are our own neutral codes; the exchange layer translates them. One row per investor.
+export const investorExchangeProfiles = mysqlTable("investor_exchange_profiles", {
+  id: int("id").autoincrement().primaryKey(),
+  investorId: int("investor_id").notNull().unique(),
+  occupation: mysqlEnum("occupation", ["BUSINESS", "SERVICE", "PROFESSIONAL", "AGRICULTURE", "RETIRED", "HOUSEWIFE", "STUDENT", "OTHER"]).notNull(),
+  incomeSlab: mysqlEnum("income_slab", ["BELOW_1_LAKH", "1_TO_5_LAKH", "5_TO_10_LAKH", "10_TO_25_LAKH", "25_LAKH_TO_1_CRORE", "ABOVE_1_CRORE"]).notNull(),
+  sourceOfWealth: mysqlEnum("source_of_wealth", ["SALARY", "BUSINESS_INCOME", "SAVINGS", "INHERITANCE", "GIFT", "INVESTMENT_INCOME", "OTHER"]).notNull(),
+  pepStatus: mysqlEnum("pep_status", ["NO", "YES", "RELATIVE"]).default("NO").notNull(),
+  birthPlace: varchar("birth_place", { length: 40 }).notNull(),
+  birthCountry: varchar("birth_country", { length: 2 }).default("IN").notNull(), // ISO code
+  taxResidencyCountry: varchar("tax_residency_country", { length: 2 }).default("IN").notNull(),
+  addressLine1: varchar("address_line_1", { length: 40 }).notNull(),
+  addressLine2: varchar("address_line_2", { length: 40 }),
+  addressLine3: varchar("address_line_3", { length: 40 }),
+  city: varchar("city", { length: 35 }).notNull(),
+  stateCode: varchar("state_code", { length: 2 }).notNull(), // exchange state codes, e.g. MA
+  pincode: varchar("pincode", { length: 6 }).notNull(),
+  country: varchar("country", { length: 2 }).default("IN").notNull(),
+  ckycNumber: varchar("ckyc_number", { length: 14 }),
+  fatcaConfirmedAt: timestamp("fatca_confirmed_at").notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
+});
+
+// Every call to the exchange: written before it is sent and completed when the reply (or the silence) is known.
+// Requests and replies are encrypted, and passwords and session tokens are removed before they get here.
+export const bseRequests = mysqlTable("bse_requests", {
+  id: int("id").autoincrement().primaryKey(),
+  correlationId: varchar("correlation_id", { length: 40 }).notNull().unique(),
+  service: varchar("service", { length: 32 }).notNull(),
+  operation: varchar("operation", { length: 64 }).notNull(),
+  reference: varchar("reference", { length: 64 }), // our order number, client code and so on
+  url: varchar("url", { length: 255 }).notNull(),
+  // SENT until the reply is known. UNKNOWN means we do not know whether BSE acted: look before sending again.
+  status: mysqlEnum("status", ["SENT", "OK", "FAILED", "UNKNOWN"]).default("SENT").notNull(),
+  httpStatus: int("http_status"),
+  requestEncrypted: text("request_encrypted").notNull(),
+  responseEncrypted: text("response_encrypted"),
+  error: varchar("error", { length: 255 }),
+  durationMs: int("duration_ms"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  completedAt: timestamp("completed_at"),
+}, (t) => [index("bse_requests_reference_idx").on(t.reference), index("bse_requests_status_idx").on(t.status)]);
+
 // ============================================================================
 // 2. COMPLIANCE, VERIFICATION & DPDP (ONB-04, ONB-08, FND-06, CMP-01)
 // ============================================================================
@@ -122,6 +167,9 @@ export const nominees = mysqlTable("nominees", {
   isMinor: boolean("is_minor").default(false).notNull(),
   guardianName: varchar("guardian_name", { length: 255 }),
   guardianPanMasked: varchar("guardian_pan_masked", { length: 16 }),
+  // The nominee's own PAN is optional. Kept encrypted; only the masked form is ever shown.
+  panEncrypted: varchar("pan_encrypted", { length: 255 }),
+  panMasked: varchar("pan_masked", { length: 16 }),
   optOutSigned: boolean("opt_out_signed").default(false).notNull(),
   removedAt: timestamp("removed_at"), // replaced nominees are kept for the record
   createdAt: timestamp("created_at").defaultNow().notNull(),

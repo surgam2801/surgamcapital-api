@@ -29,6 +29,27 @@
       "when": 1797509673165,
       "tag": "0003_fund_shelf",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "5",
+      "when": 1797524950000,
+      "tag": "0004_exchange_profile",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "5",
+      "when": 1797527332055,
+      "tag": "0005_nominee_pan",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "5",
+      "when": 1797527858318,
+      "tag": "0006_bse_requests",
+      "breakpoints": true
     }
   ]
 }

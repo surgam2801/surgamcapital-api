@@ -37,13 +37,20 @@ export type PaymentResult = { status: "PENDING" | "SUCCESS" | "FAILED"; provider
 
 export interface PaymentProvider {
   /** Must be safe to repeat: the same `reference` never charges twice. */
-  collect(input: { reference: string; amount: number; method: "UPI" | "NET_BANKING" | "MANDATE"; umrn?: string | null }): Promise<PaymentResult>;
+  // `orderRefs` are the exchange's own numbers for the orders this payment covers. They are only
+  // given when the exchange takes the order first (see `ExchangeProvider.paymentAfterOrder`).
+  collect(input: { reference: string; amount: number; method: "UPI" | "NET_BANKING" | "MANDATE"; umrn?: string | null; orderRefs?: string[] }): Promise<PaymentResult>;
   status(reference: string): Promise<PaymentResult | null>;
 }
 
 export type Allotment = { folioNumber: string; units: number; nav: number; amount: number; tradeDate: string; sourceRef: string };
 
 export interface ExchangeProvider {
+  /**
+   * True when the exchange wants the order first and the money after it, against the exchange's
+   * own order numbers (BSE StAR MF). False, or absent, when the money is collected first.
+   */
+  readonly paymentAfterOrder?: boolean;
   /** Must be safe to repeat: the same `orderNumber` never places two orders. */
   submit(order: ExchangeOrder): Promise<{ status: "ACCEPTED" | "REJECTED"; exchangeRef: string; reason?: string }>;
   status(order: ExchangeOrder): Promise<{ status: "PENDING" } | { status: "REJECTED"; reason: string } | { status: "ALLOTTED"; allotment: Allotment }>;

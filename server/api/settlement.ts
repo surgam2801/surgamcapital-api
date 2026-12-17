@@ -24,11 +24,24 @@ export async function startPayment(deps: Deps, paymentId: number): Promise<void>
     .where(and(eq(payments.id, paymentId), eq(payments.status, "PENDING")));
   if (!row) return;
   const { p } = row;
+  let orderRefs: string[] | undefined;
+  if (deps.providers.exchange.paymentAfterOrder && p.basketId && !p.providerRef) {
+    const lines = await deps.db.select({ ref: orders.exchangeRefId, status: orders.exchangeStatus }).from(orders).where(eq(orders.basketId, p.basketId));
+    const rejected = lines.find((l) => l.status === "REJECTED" || l.status === "FAILED");
+    if (rejected || !lines.length) {
+      // An order that never reached the exchange cannot be paid for, and the others must not be either.
+      await applyPaymentResult(deps, p.reference, "FAILED", { reason: "One of the orders was not accepted, so nothing was charged." });
+      return;
+    }
+    // Wait until the exchange has numbered every order. The next attempt comes from the background job.
+    if (lines.some((l) => !l.ref)) return;
+    orderRefs = lines.map((l) => l.ref!);
+  }
   let result: PaymentResult | null;
   try {
     result = p.providerRef
       ? await deps.providers.payment.status(p.reference)
-      : await deps.providers.payment.collect({ reference: p.reference, amount: Number(p.amount), method: p.method, umrn: row.umrn });
+      : await deps.providers.payment.collect({ reference: p.reference, amount: Number(p.amount), method: p.method, umrn: row.umrn, orderRefs });
   } catch (err) {
     if (err instanceof ApiError && err.code === "PROVIDER_NOT_CONFIGURED") {
       await applyPaymentResult(deps, p.reference, "FAILED", { reason: err.message });
@@ -41,6 +54,11 @@ export async function startPayment(deps: Deps, paymentId: number): Promise<void>
   if (!result) return;
   if (!p.providerRef) await deps.db.update(payments).set({ providerRef: result.providerRef, paymentUrl: result.paymentUrl ?? null }).where(eq(payments.id, p.id));
   if (result.status !== "PENDING") await applyPaymentResult(deps, p.reference, result.status, { reason: result.reason });
+}
+
+async function payForBasket(deps: Deps, basketId: number): Promise<void> {
+  const [p] = await deps.db.select({ id: payments.id }).from(payments).where(and(eq(payments.basketId, basketId), eq(payments.status, "PENDING")));
+  if (p) await startPayment(deps, p.id);
 }
 
 /** `ref` is our payment reference. Amounts reported by the provider must match ours exactly. */
@@ -57,7 +75,8 @@ export async function applyPaymentResult(deps: Deps, ref: string, status: "SUCCE
     await tx.update(payments).set({ status, failureReason: reason, paidAt: ok ? deps.now() : null }).where(eq(payments.id, p.id));
     if (p.basketId) {
       await tx.update(orderBaskets).set({ status: ok ? "PROCESSING" : "FAILED" }).where(eq(orderBaskets.id, p.basketId));
-      if (!ok) await tx.update(orders).set({ exchangeStatus: "FAILED", rejectionReason: reason }).where(eq(orders.basketId, p.basketId));
+      // Only orders still open: one the exchange already rejected keeps its own reason.
+      if (!ok) await tx.update(orders).set({ exchangeStatus: "FAILED", rejectionReason: reason }).where(and(eq(orders.basketId, p.basketId), inArray(orders.exchangeStatus, ["QUEUED", "SUBMITTED", "ACCEPTED"])));
     }
     if (p.sipInstalmentId) await tx.update(sipInstalments).set({ status: ok ? "PAID" : "FAILED", failureReason: reason }).where(eq(sipInstalments.id, p.sipInstalmentId));
   });
@@ -74,7 +93,7 @@ async function folioFor(db: Conn, investorId: number, amcId: number) {
   return f?.number ?? null;
 }
 
-type Open = { kind: "order" | "instalment"; id: number; status: string; exchange: ExchangeOrder };
+type Open = { kind: "order" | "instalment"; id: number; basketId: number | null; status: string; exchange: ExchangeOrder };
 
 async function openOrders(deps: Deps, stage: "QUEUED" | "SENT"): Promise<Open[]> {
   const lines = await deps.db
@@ -85,7 +104,8 @@ async function openOrders(deps: Deps, stage: "QUEUED" | "SENT"): Promise<Open[]>
     .leftJoin(folios, eq(folios.id, orders.folioId))
     .where(
       and(
-        eq(orderBaskets.status, "PROCESSING"), // a purchase gets here only once it is paid for
+        // A purchase gets here only once it is paid for, unless the exchange takes the order first.
+        inArray(orderBaskets.status, deps.providers.exchange.paymentAfterOrder ? ["PENDING", "PROCESSING"] : ["PROCESSING"]),
         inArray(orders.orderType, ["PURCHASE", "REDEMPTION"]),
         stage === "QUEUED" ? eq(orders.exchangeStatus, "QUEUED") : inArray(orders.exchangeStatus, ["SUBMITTED", "ACCEPTED"]),
       ),
@@ -105,6 +125,7 @@ async function openOrders(deps: Deps, stage: "QUEUED" | "SENT"): Promise<Open[]>
     out.push({
       kind: "order",
       id: o.id,
+      basketId: o.basketId,
       status: o.exchangeStatus,
       exchange: {
         orderNumber: o.orderNumber,
@@ -118,7 +139,7 @@ async function openOrders(deps: Deps, stage: "QUEUED" | "SENT"): Promise<Open[]>
     });
   }
   for (const { i, s } of due) {
-    out.push({ kind: "instalment", id: i.id, status: i.status, exchange: { orderNumber: i.orderNumber, schemeCode: s.amfiCode, side: "BUY", amount: Number(i.amount), units: null, folioNumber: await folioFor(deps.db, i.investorId, s.amcId), investorId: i.investorId } });
+    out.push({ kind: "instalment", id: i.id, basketId: null, status: i.status, exchange: { orderNumber: i.orderNumber, schemeCode: s.amfiCode, side: "BUY", amount: Number(i.amount), units: null, folioNumber: await folioFor(deps.db, i.investorId, s.amcId), investorId: i.investorId } });
   }
   return out;
 }
@@ -139,8 +160,14 @@ export async function submitQueued(deps: Deps): Promise<void> {
     if (!(await setStage(deps, o, "QUEUED", "SUBMITTED"))) continue;
     try {
       const r = await deps.providers.exchange.submit(o.exchange);
-      if (r.status === "REJECTED") await applyRejection(deps, o.exchange.orderNumber, r.reason ?? "The exchange rejected this order.");
-      else await setStage(deps, o, "SUBMITTED", "ACCEPTED", r.exchangeRef);
+      if (r.status === "REJECTED") {
+        await applyRejection(deps, o.exchange.orderNumber, r.reason ?? "The exchange rejected this order.");
+        if (deps.providers.exchange.paymentAfterOrder && o.basketId) await payForBasket(deps, o.basketId); // cancels the payment
+      } else {
+        await setStage(deps, o, "SUBMITTED", "ACCEPTED", r.exchangeRef);
+        // The money follows the order. Pays once every order of the basket has its exchange number.
+        if (deps.providers.exchange.paymentAfterOrder && o.basketId) await payForBasket(deps, o.basketId);
+      }
     } catch (err) {
       logFailure(`sending order ${o.exchange.orderNumber}`, err);
       // Sent again later under the same order number, which the exchange must treat as one order.

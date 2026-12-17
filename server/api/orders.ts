@@ -290,8 +290,9 @@ async function create(deps: Deps, id: Identity, order: Purchase | Redemption, ke
 
   // The order is saved. A failure from here on is retried by the background job.
   try {
-    if (placed.paymentId) await startPayment(deps, placed.paymentId);
-    else if (order.kind === "REDEMPTION") await submitQueued(deps);
+    // Some exchanges want the order before the money; then sending the order starts the payment.
+    if (placed.paymentId && !deps.providers.exchange.paymentAfterOrder) await startPayment(deps, placed.paymentId);
+    else if (placed.paymentId || order.kind === "REDEMPTION") await submitQueued(deps);
   } catch (err) {
     console.error(`[api/v1] order ${ref} will be retried: ${(err as Error).message}`);
   }

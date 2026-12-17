@@ -7,6 +7,7 @@ import type { Deps } from "./deps";
 import { fundsRouter, watchlistRouter } from "./funds";
 import { goalsRouter } from "./goals";
 import { errorHandler, noRoute } from "./http";
+import { exchangeProfileRouter } from "./exchangeProfile";
 import { investorsRouter } from "./investors";
 import { kycRouter } from "./kyc";
 import { investRouter, ordersRouter } from "./orders";
@@ -31,6 +32,7 @@ export function createApiRouter(deps: Deps): Router {
   r.use("/mutual-funds", fundsRouter(deps));
   r.use("/investors/me/watchlist", watchlistRouter(deps));
   r.use("/investors/me/risk-profile", riskProfileRouter(deps));
+  r.use("/investors/me/exchange-profile", exchangeProfileRouter(deps));
   r.use("/investors/me", investorsRouter(deps));
   r.use("/onboarding", kycRouter(deps));
   r.use("/goals", goalsRouter(deps));

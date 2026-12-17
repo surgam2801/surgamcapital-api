@@ -5,6 +5,7 @@ import { affected } from "./db";
 import type { Deps } from "./deps";
 import { refreshReturns } from "./funds";
 import { refreshReviews } from "./kyc";
+import { bseFor } from "./providers/bse";
 import { pollOrders, pollPayments, submitQueued } from "./settlement";
 import { refreshLiveDraft } from "./shelf";
 import { runDueSips } from "./sips";
@@ -50,6 +51,14 @@ export async function runJobs(deps: Deps): Promise<void> {
   }
 }
 
+/** Logs in to BSE, so a wrong password, address or clock shows up in the logs within minutes. */
+export async function pingBse(deps: Deps): Promise<void> {
+  const bse = bseFor(deps);
+  if (!bse) return;
+  const r = await bse.ping("ORDER");
+  console.log(`[api/v1] BSE login ok, order session valid until ${r.expiresAt.toISOString()}`);
+}
+
 /** Runs `work` again and again, on one server at a time. Returns a function that stops it. */
 function repeat(deps: Deps, name: string, everyMs: number, work: () => Promise<void>, lockMs = 10 * 60_000): () => void {
   let running = false;
@@ -81,6 +90,8 @@ export function startJobs(deps: Deps): () => void {
     repeat(deps, "returns", Math.max(every, 60_000), () => refreshReturns(deps)),
     // Looks once an hour, and works once a week. A run can take many minutes.
     repeat(deps, "fund scores", 60 * 60_000, () => refreshLiveDraft(deps), 60 * 60_000),
+    // Does nothing while BSE_ENABLED is not "true". The session lasts an hour, so every 30 minutes is enough.
+    repeat(deps, "bse ping", 30 * 60_000, () => pingBse(deps)),
   ];
   return () => stops.forEach((stop) => stop());
 }

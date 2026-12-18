@@ -57,11 +57,37 @@ function createTable(table: MySqlTable): string[] {
   return out;
 }
 
-/** A local file made before a column was added gets the new table, but only if the old one is empty. */
-function dropIfOutdated(db: Database, table: string, columns: string[]) {
+/** The column list of a CREATE TABLE statement, so two statements can be compared whatever the table is called. */
+const columnPart = (sql: string) => sql.slice(sql.indexOf("(")).replace(/\s+/g, " ").trim();
+
+/**
+ * A local file made before the schema changed (a column added, an allowed value changed) gets the
+ * new table. An empty table is dropped; a table with rows is rebuilt and its rows copied across,
+ * so a developer's local data survives. If the rows do not fit the new table, it is left as it was
+ * and a warning says how to start again.
+ */
+function upgradeIfOutdated(db: Database, file: string, table: string, createSql: string, columns: string[]) {
+  const row = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").all(table)[0] as { sql: string } | undefined;
+  if (!row || columnPart(row.sql) === columnPart(createSql)) return;
+  if (!db.prepare(`SELECT 1 FROM \`${table}\` LIMIT 1`).all().length) {
+    db.exec(`DROP TABLE \`${table}\``);
+    return;
+  }
   const have = (db.prepare(`PRAGMA table_info(\`${table}\`)`).all() as { name: string }[]).map((c) => c.name);
-  if (!have.length || columns.every((c) => have.includes(c))) return;
-  if (!db.prepare(`SELECT 1 FROM \`${table}\` LIMIT 1`).all().length) db.exec(`DROP TABLE \`${table}\``);
+  const common = columns.filter((c) => have.includes(c)).map((c) => `\`${c}\``).join(", ");
+  const temp = `${table}__upgrade`;
+  db.exec("BEGIN");
+  try {
+    db.exec(`DROP TABLE IF EXISTS \`${temp}\``);
+    db.exec(`CREATE TABLE \`${temp}\` ${columnPart(createSql)}`);
+    db.exec(`INSERT INTO \`${temp}\` (${common}) SELECT ${common} FROM \`${table}\``);
+    db.exec(`DROP TABLE \`${table}\``);
+    db.exec(`ALTER TABLE \`${temp}\` RENAME TO \`${table}\``);
+    db.exec("COMMIT");
+  } catch (err) {
+    db.exec("ROLLBACK");
+    console.warn(`[sqlite] ${file}: table ${table} is out of date and its rows do not fit the new table (${(err as Error).message}). It is left as it was; delete the file to start again.`);
+  }
 }
 
 /** Drizzle writes `default` for omitted columns in MySQL inserts; SQLite has no such keyword. */
@@ -116,8 +142,9 @@ export function createSqlitePool(file: string, schema: Record<string, unknown>) 
     if (!is(t, MySqlTable)) continue;
     const cfg = getTableConfig(t);
     defaults.set(cfg.name, new Map(cfg.columns.map((c) => [c.name, defaultLiteral(c)])));
-    dropIfOutdated(db, cfg.name, cfg.columns.map((c) => c.name));
-    for (const ddl of createTable(t)) db.exec(ddl);
+    const ddls = createTable(t);
+    upgradeIfOutdated(db, file, cfg.name, ddls[0], cfg.columns.map((c) => c.name));
+    for (const ddl of ddls) db.exec(ddl);
   }
 
   // One connection, so a transaction holds this lock and everything else waits for it.

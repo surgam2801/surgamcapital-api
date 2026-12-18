@@ -40,12 +40,14 @@ export const INCOME_SLABS = {
 } as const;
 
 export const SOURCES_OF_WEALTH = {
+  // Exactly the eight sources BSE accepts (File Structures Rev 4.8, "Source of Wealth").
   SALARY: "Salary",
   BUSINESS_INCOME: "Business income",
-  SAVINGS: "Savings",
-  INHERITANCE: "Inheritance",
   GIFT: "Gift",
-  INVESTMENT_INCOME: "Investment income",
+  ANCESTRAL_PROPERTY: "Ancestral property",
+  RENTAL_INCOME: "Rental income",
+  PRIZE_MONEY: "Prize money",
+  ROYALTY: "Royalty",
   OTHER: "Other",
 } as const;
 

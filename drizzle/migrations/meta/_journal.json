@@ -57,6 +57,13 @@
       "when": 1797528763219,
       "tag": "0007_exchange_capabilities",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "5",
+      "when": 1797569942792,
+      "tag": "0008_source_of_wealth_bse_codes",
+      "breakpoints": true
     }
   ]
 }

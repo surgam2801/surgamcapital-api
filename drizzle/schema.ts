@@ -100,7 +100,7 @@ export const investorExchangeProfiles = mysqlTable("investor_exchange_profiles",
   investorId: int("investor_id").notNull().unique(),
   occupation: mysqlEnum("occupation", ["BUSINESS", "SERVICE", "PROFESSIONAL", "AGRICULTURE", "RETIRED", "HOUSEWIFE", "STUDENT", "OTHER"]).notNull(),
   incomeSlab: mysqlEnum("income_slab", ["BELOW_1_LAKH", "1_TO_5_LAKH", "5_TO_10_LAKH", "10_TO_25_LAKH", "25_LAKH_TO_1_CRORE", "ABOVE_1_CRORE"]).notNull(),
-  sourceOfWealth: mysqlEnum("source_of_wealth", ["SALARY", "BUSINESS_INCOME", "SAVINGS", "INHERITANCE", "GIFT", "INVESTMENT_INCOME", "OTHER"]).notNull(),
+  sourceOfWealth: mysqlEnum("source_of_wealth", ["SALARY", "BUSINESS_INCOME", "GIFT", "ANCESTRAL_PROPERTY", "RENTAL_INCOME", "PRIZE_MONEY", "ROYALTY", "OTHER"]).notNull(),
   pepStatus: mysqlEnum("pep_status", ["NO", "YES", "RELATIVE"]).default("NO").notNull(),
   birthPlace: varchar("birth_place", { length: 40 }).notNull(),
   birthCountry: varchar("birth_country", { length: 2 }).default("IN").notNull(), // ISO code

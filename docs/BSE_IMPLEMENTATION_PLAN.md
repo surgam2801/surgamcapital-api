@@ -45,7 +45,8 @@ index.ts       the only file layer 1 imports: createBseClient(config)
 
 ## 2. Phases
 
-### Phase 0: Prerequisites (no code; you or Surgam)
+### Phase 0: Prerequisites — BUILT as a sandbox (real credentials still needed)
+Built: `BSE_MODE=sandbox` (a wire-accurate stand-in for BSE's network, dev-only), `pnpm bse:readiness`, `docs/BSE_DECISIONS.md` (assumed answers), and contract tests that run against the sandbox always and UAT on request. The table below is what Surgam still has to supply.
 | Needed | Why |
 |---|---|
 | BSE UAT member code, user id, password, passkey, APIKEY | everything below |

@@ -9,7 +9,7 @@ const clients = new WeakMap<Deps["db"], BseClient | null>();
 /** Reads BSE_* from the environment the first time it is asked, and fails loudly if it is half set. */
 export function bseFor(deps: Deps, env: Record<string, string | undefined> = process.env): BseClient | null {
   if (!clients.has(deps.db)) {
-    clients.set(deps.db, createBseClient({ config: loadBseConfig(env), recorder: bseRecorder(deps), now: () => deps.now().getTime() }));
+    clients.set(deps.db, createBseClient({ config: loadBseConfig(env, { allowSandbox: deps.config.isLocal }), recorder: bseRecorder(deps), now: () => deps.now().getTime() }));
   }
   return clients.get(deps.db) ?? null;
 }

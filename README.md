@@ -6,7 +6,7 @@ Two APIs run in one server:
 
 | Path | For | Code | Stores data in |
 | --- | --- | --- | --- |
-| `/api/v1` (REST) | Mobile app (`surgamcapital-mobile`) | `server/api/` | MySQL |
+| `/api/v1` (REST) | Mobile app (`surgamcapital-mobile`) | `server/api/` | PostgreSQL |
 | `/api/trpc` (tRPC) | Web app | `server/mf/` | JSON file in `.data/` |
 
 They share the fund list and NAV history, but not investors: an account made in one does not exist in the other.
@@ -18,7 +18,7 @@ They share the fund list and NAV history, but not investors: an account made in 
 | `amfi.ts` | Scheme master and latest NAV from AMFI's public daily NAV file (Regular Growth plans), refreshed every 6 hours, cached in `.data/` |
 | `history.ts` | NAV history by AMFI code (public mirror at api.mfapi.in), returns, rate-limited with backoff |
 | `auth.ts` | Phone + OTP sign-in, signed bearer token. Dev mode (no `SMS_PROVIDER`) returns the OTP in the response |
-| `store.ts` | Investors, orders, SIPs, goals. JSON file in `.data/` until the MySQL store is wired |
+| `store.ts` | Investors, orders, SIPs, goals. JSON file in `.data/` until the Postgres store is wired |
 | `router.ts` | tRPC routers: `mf.*`, `investor.*`, `orders.*`, `goals.*` |
 
 Shared maths and copy live in `shared/mf/` (also copied into the web app).
@@ -40,8 +40,17 @@ npm test
 npm run check     # type check
 ```
 
-With no `DATABASE_URL`, development uses a SQLite file, `.data/api.sqlite`, created on first start.
-Delete the file to start again.
+With no `DATABASE_URL`, development uses [PGlite](https://pglite.dev), a real Postgres engine running
+inside Node, with its data in `.data/pglite`. Nothing to install; delete the folder to start again.
+
+To use a real Postgres server instead (needs Docker):
+
+```bash
+npm run db:up     # Postgres 18 on localhost:5432 (docker-compose.yml)
+# in .env: DATABASE_URL=postgres://surgam:surgam@localhost:5432/surgamcapital
+npm run dev       # migrations run by themselves in development
+npm run test:pg   # the tests on that server, in the surgam_test database
+```
 
 ### Run the mobile app against it
 
@@ -58,8 +67,8 @@ Verification codes are printed in the server console; set `DEV_FIXED_OTP` to alw
 
 | Command | Database | What is in it |
 | --- | --- | --- |
-| `npm run dev:mock` | `.data/api-mock.sqlite`, or `MOCK_DATABASE_URL` | Sample investors, filled on first start (about a minute) |
-| `npm run dev` | `.data/api.sqlite`, or `DATABASE_URL` | Only what people enter. No sample records |
+| `npm run dev:mock` | `.data/pglite-mock`, or `MOCK_DATABASE_URL` | Sample investors, filled on first start (about a minute) |
+| `npm run dev` | `.data/pglite`, or `DATABASE_URL` | Only what people enter. No sample records |
 
 To switch, stop one command and start the other. The code, tables, API and payloads are the same; only
 the database differs, so mock records cannot get into the real one. The mock code (`server/mock/`) is
@@ -87,8 +96,8 @@ Every mock password is `Surgam@Mock123` and every verification code is `123456`.
 - **Made-up fund details.** AMFI does not publish expense ratio, riskometer, AUM, minimums, benchmark,
   fund manager or exit load. Mock mode fills them for every fund with `details_source = 'MOCK'`. The
   **numbers are not real**. Names and texts say "sample", but the API does not yet flag the numbers.
-- **MySQL.** Set `MOCK_DATABASE_URL` to a database whose name contains "mock", and create its tables
-  first by running `npm run db:migrate` with `DATABASE_URL` set to that address. Not tried on a real MySQL server yet.
+- **Postgres server.** Set `MOCK_DATABASE_URL` to a Postgres database whose name contains "mock", and create
+  its tables first by running `npm run db:migrate` with `DATABASE_URL` set to that address.
 - **Not filled:** compliance alerts, partner payouts, and Hindi or Marathi content. No app screen reads
   the first two.
 
@@ -228,7 +237,7 @@ npm run shelf -- rules delete 2                       # throws away a draft inst
   (years outside the range the category allows, 0 when inside). Other columns are ignored.
 - **Made-up facts, for development:** until a real sheet or a data provider fills `fund_facts`,
   `facts sample` gives every fund of the newest live draft made-up facts (`server/mock/fundFacts.ts`), so
-  the shelf can be tried from start to finish. It refuses any database but the local SQLite one. Every draft
+  the shelf can be tried from start to finish. It refuses any database but the local PGlite one. Every draft
   scored with them says "MADE-UP SAMPLE facts" in its source, in the app too. A real sheet loaded later
   replaces them fund by fund; `facts remove-sample` takes out the rest.
 - **Not scored:** any category not in `fund_scoring_categories`. Version 1 leaves out hybrid, index,
@@ -246,7 +255,9 @@ npm run shelf -- rules delete 2                       # throws away a draft inst
 | Name | Needed | Meaning |
 | --- | --- | --- |
 | `NODE_ENV` | Yes | `development` or `test` allow mocks and defaults. Anything else, or nothing, counts as production |
-| `DATABASE_URL` | Production | MySQL URL |
+| `DATABASE_URL` | Production | `postgres://user:password@host:5432/surgamcapital` |
+| `DATABASE_CA_FILE` | With RDS | PEM bundle that signs the server certificate (AWS RDS global bundle). Makes the connection TLS and verified |
+| `DATABASE_POOL_MAX` | No | Connections per server, default 10 |
 | `API_MASTER_SECRET` | Production | 32 random bytes or more, base64 (`openssl rand -base64 32`). Encrypts PAN and bank numbers. **Losing or changing it makes them unreadable** |
 | `PUBLIC_BASE_URL` | Production | Public address of this server, used in report links |
 | `DISTRIBUTOR_NAME`, `DISTRIBUTOR_ARN` | Production | Shown on the order screen |
@@ -263,30 +274,38 @@ If a required setting is missing, the server still starts, but `/api/v1` answers
 
 ## Database
 
-`drizzle/schema.ts` describes 45 MySQL tables. After changing it:
+PostgreSQL 18 (AWS RDS for PostgreSQL in Mumbai, `ap-south-1`, is the planned host). `drizzle/schema.ts`
+describes 45 tables; enum columns are Postgres enum types and timestamps are `timestamptz` in UTC.
+After changing the schema:
 
 ```bash
 npm run db:generate -- --name what_changed   # writes the SQL in drizzle/migrations/
 npm run db:migrate                           # applies it to DATABASE_URL
 ```
 
-An empty database needs only `npm run db:migrate`. A database that already has the original 20 tables
-must be told that `0000_baseline` is done, before the first `db:migrate`:
+CI fails if the schema changes without a migration. `0000_postgres_baseline` replaced the old MySQL
+migrations; no MySQL database was ever in production, so there is nothing to carry over.
 
-```sql
-CREATE TABLE IF NOT EXISTS `__drizzle_migrations` (id SERIAL PRIMARY KEY, hash TEXT NOT NULL, created_at BIGINT);
-INSERT INTO `__drizzle_migrations` (hash, created_at) VALUES ('0000_baseline', 1797068213872);
-```
-
-Take a backup first. `0001_mobile_backend` adds unique indexes on folios and holdings, so it stops if
-there are duplicates, and it changes `date_of_birth` from a timestamp to a date.
-
-**The migrations have not been run on a real MySQL server yet.** Tests use SQLite unless you give them MySQL:
+Tests run on PGlite by default. To run them on a server:
 
 ```bash
 # Every table in this database is dropped. Its name must contain "test".
-TEST_DATABASE_URL=mysql://root:password@localhost:3306/surgam_test npm test
+TEST_DATABASE_URL=postgres://surgam:surgam@localhost:5432/surgam_test npm run test:pg
 ```
+
+### Deploying
+
+Run the migrations once per deploy, before the new server starts. The built migrator needs no dev
+dependencies, only `dist/` and `drizzle/migrations/` next to it:
+
+```bash
+npm run build
+DATABASE_URL=... DATABASE_CA_FILE=... npm run migrate:prod
+```
+
+The server never changes the schema by itself in production. Run `migrate:prod` as the schema owner
+(`surgam_owner`) and the server as `surgam_app`, which can read and write rows but not change tables.
+`surgamcapital-db` sets up those users and has the RDS notes.
 
 ## Build for production
 

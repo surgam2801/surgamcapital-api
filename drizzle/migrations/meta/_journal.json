@@ -1,82 +1,12 @@
 {
   "version": "7",
-  "dialect": "mysql",
+  "dialect": "postgresql",
   "entries": [
     {
       "idx": 0,
-      "version": "5",
-      "when": 1797068213872,
-      "tag": "0000_baseline",
-      "breakpoints": true
-    },
-    {
-      "idx": 1,
-      "version": "5",
-      "when": 1797071405574,
-      "tag": "0001_mobile_backend",
-      "breakpoints": true
-    },
-    {
-      "idx": 2,
-      "version": "5",
-      "when": 1797403553212,
-      "tag": "0002_risk_profile_scores",
-      "breakpoints": true
-    },
-    {
-      "idx": 3,
-      "version": "5",
-      "when": 1797509673165,
-      "tag": "0003_fund_shelf",
-      "breakpoints": true
-    },
-    {
-      "idx": 4,
-      "version": "5",
-      "when": 1797524950000,
-      "tag": "0004_exchange_profile",
-      "breakpoints": true
-    },
-    {
-      "idx": 5,
-      "version": "5",
-      "when": 1797527332055,
-      "tag": "0005_nominee_pan",
-      "breakpoints": true
-    },
-    {
-      "idx": 6,
-      "version": "5",
-      "when": 1797527858318,
-      "tag": "0006_bse_requests",
-      "breakpoints": true
-    },
-    {
-      "idx": 7,
-      "version": "5",
-      "when": 1797528763219,
-      "tag": "0007_exchange_capabilities",
-      "breakpoints": true
-    },
-    {
-      "idx": 8,
-      "version": "5",
-      "when": 1797569942792,
-      "tag": "0008_source_of_wealth_bse_codes",
-      "breakpoints": true
-    },
-    {
-      "idx": 9,
-      "version": "5",
-      "when": 1797671666898,
-      "tag": "0009_risk_questionnaire",
-      "breakpoints": true
-    },
-    {
-      "idx": 10,
-      "version": "5",
-      "when": 1797676634691,
-      "tag": "0010_fund_scoring_rules",
+      "version": "7",
+      "when": 1797704978223,
+      "tag": "0000_postgres_baseline",
       "breakpoints": true
     }
   ]

@@ -7,6 +7,8 @@ import path from "node:path";
 export type ApiConfig = {
   isLocal: boolean;
   databaseUrl: string;
+  /** PEM bundle to verify the database's TLS certificate (for RDS, the AWS global bundle). */
+  databaseCaFile: string | null;
   jwtKey: Uint8Array;
   encryptionKey: Buffer;
   hashKey: Buffer;
@@ -53,8 +55,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
   const master = Buffer.from(secretText, "base64");
   if (secretText && master.length < 32) problems.push("API_MASTER_SECRET must be at least 32 bytes, base64 encoded");
 
-  const databaseUrl = env.DATABASE_URL || (isLocal ? `sqlite:${path.join(DATA_DIR, "api.sqlite")}` : need("DATABASE_URL"));
-  if (!isLocal && databaseUrl.startsWith("sqlite:")) problems.push("DATABASE_URL must be a MySQL URL in production");
+  const databaseUrl = env.DATABASE_URL || (isLocal ? `pglite:${path.join(DATA_DIR, "pglite")}` : need("DATABASE_URL"));
+  if (!isLocal && databaseUrl && !/^postgres(ql)?:\/\//.test(databaseUrl)) problems.push("DATABASE_URL must be a postgres:// URL in production");
+  const databaseCaFile = env.DATABASE_CA_FILE || null;
 
   const fixedOtp = env.DEV_FIXED_OTP || null;
   if (fixedOtp && !isLocal) problems.push("DEV_FIXED_OTP must not be set in production");
@@ -77,6 +80,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
   return {
     isLocal,
     databaseUrl,
+    databaseCaFile,
     jwtKey: derive(master, "access-token"),
     encryptionKey: derive(master, "encryption"),
     hashKey: derive(master, "keyed-hash"),

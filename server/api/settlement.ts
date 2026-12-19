@@ -241,7 +241,7 @@ export async function applyAllotment(deps: Deps, orderNumber: string, source: st
 
     const [scheme] = await tx.select({ amcId: schemes.amcId }).from(schemes).where(eq(schemes.id, schemeId));
     const folioKey = and(eq(folios.amcId, scheme.amcId), eq(folios.folioNumber, a.folioNumber));
-    await tx.insert(folios).ignore().values({ folioNumber: a.folioNumber, amcId: scheme.amcId, investorId });
+    await tx.insert(folios).values({ folioNumber: a.folioNumber, amcId: scheme.amcId, investorId }).onConflictDoNothing();
     const [folio] = await tx.select().from(folios).where(folioKey);
     if (folio.investorId !== investorId) throw new Error(`Folio for order ${orderNumber} belongs to another investor`);
 
@@ -300,7 +300,7 @@ async function rebuildHolding(tx: Tx, key: { investorId: number; folioId: number
     lastNav: nav.toFixed(4),
     lastSyncedAt: new Date(),
   };
-  await tx.insert(holdings).values({ ...key, ...set }).onDuplicateKeyUpdate({ set });
+  await tx.insert(holdings).values({ ...key, ...set }).onConflictDoUpdate({ target: [holdings.folioId, holdings.schemeId], set });
 }
 
 /** Retries payments that have no final answer yet. */

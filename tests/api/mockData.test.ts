@@ -40,12 +40,12 @@ describe("the mock database", () => {
     expect(() => mockEnv(env({}))).toThrow(/development only/);
   });
   it("never uses the real database", () => {
-    const real = "mysql://root@localhost/surgamcapital";
+    const real = "postgres://surgam@localhost:5432/surgamcapital";
     const set = mockEnv(env({ NODE_ENV: "development", DATABASE_URL: real }));
-    expect(set.DATABASE_URL).toMatch(/^sqlite:.*api-mock\.sqlite$/);
+    expect(set.DATABASE_URL).toMatch(/^pglite:.*pglite-mock$/);
     expect(set.FILE_STORE_DIR).toMatch(/files-mock$/);
     expect(() => mockEnv(env({ NODE_ENV: "development", MOCK_DATABASE_URL: real }))).toThrow(/containing 'mock'/);
-    const mock = "mysql://root@localhost/surgam_mock";
+    const mock = "postgres://surgam@localhost:5432/surgam_mock";
     expect(mockEnv(env({ NODE_ENV: "development", MOCK_DATABASE_URL: mock })).DATABASE_URL).toBe(mock);
     expect(() => mockEnv(env({ NODE_ENV: "development", MOCK_DATABASE_URL: mock, DATABASE_URL: mock }))).toThrow(/different databases/);
   });

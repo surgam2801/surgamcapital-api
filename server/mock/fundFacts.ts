@@ -74,9 +74,9 @@ export function sampleFacts(funds: Pick<Fund, "name" | "category" | "amfiCode">[
 
 type Context = Pick<Deps, "db" | "now">;
 
-/** Made-up facts may only go into a local SQLite database, never into a shared or production one. */
+/** Made-up facts may only go into a local PGlite database, never into a shared or production one. */
 function onlyLocal(databaseUrl: string) {
-  if (!databaseUrl.startsWith("sqlite:")) throw new Error("Sample facts are for the local development database only.");
+  if (!databaseUrl.startsWith("pglite:")) throw new Error("Sample facts are for the local development database only.");
 }
 
 /** Gives every fund of the newest live draft made-up facts, dated today. Returns how many. */

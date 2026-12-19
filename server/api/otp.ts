@@ -48,7 +48,7 @@ export async function issueOtp(deps: Deps, input: IssueInput): Promise<Challenge
     payloadEncrypted: input.payload === undefined ? null : encryptText(deps.config.encryptionKey, JSON.stringify(input.payload), `otp:${publicId}`),
     contextHash: input.contextHash ?? null,
     expiresAt: new Date(deps.now().getTime() + OTP_TTL_SECONDS * 1000),
-  });
+  }).returning({ id: otpChallenges.id });
   if (mobile) {
     const what = input.purpose === "ORDER" ? "confirm your order" : input.purpose === "PASSWORD_RESET" ? "reset your password" : "sign in";
     const sent = deps.providers.sms.send(mobile, `${otp} is your Surgam Capital code to ${what}. It expires in 5 minutes. Never share it.`);

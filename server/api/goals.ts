@@ -73,7 +73,7 @@ async function create(deps: Deps, id: Identity, input: z.infer<typeof goalInput>
       targetYear: input.targetYear,
       targetAmount: input.targetAmount.toFixed(2),
       requiredMonthlySip: required.toFixed(2),
-    }),
+    }).returning({ id: investmentGoals.id }),
   );
   const rows = await deps.db.select().from(investmentGoals).where(eq(investmentGoals.id, goalId));
   return (await views(deps, id, rows))[0];

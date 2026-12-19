@@ -129,7 +129,7 @@ async function run(config: ApiConfig, db: Db, realNow: Date, log: (line: string)
   const giveAdvisor = async (username: string) => db.update(investorProfiles).set({ partnerId }).where(eq(investorProfiles.id, (await ids(username)).investorId));
   on(start, async () => {
     const phone = "+915555550100"; // not a number anybody can have
-    advisorId = insertId(await db.insert(users).values({ mobile: phone, email: "rahul.kumar@example.com", name: "Rahul Kumar", role: "PARTNER_MFD" }));
+    advisorId = insertId(await db.insert(users).values({ mobile: phone, email: "rahul.kumar@example.com", name: "Rahul Kumar", role: "PARTNER_MFD" }).returning({ id: users.id }));
     partnerId = insertId(
       await db.insert(partnerProfiles).values({
         userId: advisorId,
@@ -143,7 +143,7 @@ async function run(config: ApiConfig, db: Db, realNow: Date, log: (line: string)
         phone,
         complianceStatus: "APPROVED",
         complianceApprovedAt: world.now,
-      }),
+      }).returning({ id: partnerProfiles.id }),
     );
   });
 
@@ -298,7 +298,7 @@ async function run(config: ApiConfig, db: Db, realNow: Date, log: (line: string)
       { investorId: (await ids("rohan.nair")).investorId, displayName: "Rohan Nair", relationship: "Husband", accessStatus: "GRANTED" as const },
       { investorId: (await ids("anita.nair")).investorId, displayName: "Anita Nair", relationship: "Mother", accessStatus: "INVITED" as const },
     ];
-    const familyGroupId = insertId(await db.insert(familyGroups).values({ primaryInvestorId: people[0].investorId, groupName: "Nair family" }));
+    const familyGroupId = insertId(await db.insert(familyGroups).values({ primaryInvestorId: people[0].investorId, groupName: "Nair family" }).returning({ id: familyGroups.id }));
     await db.insert(familyGroupMembers).values(people.map((p) => ({ familyGroupId, ...p })));
     for (const p of people) await db.update(investorProfiles).set({ familyGroupId }).where(eq(investorProfiles.id, p.investorId));
   });

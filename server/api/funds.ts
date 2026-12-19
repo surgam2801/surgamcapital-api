@@ -32,9 +32,9 @@ export async function schemeRow(db: Conn, code: string): Promise<SchemeRow> {
   const s = await getScheme(code);
   if (!s) throw notFound("That fund");
   const amcCode = fund.codeOf(s.amc).slice(0, 32);
-  await db.insert(amcs).ignore().values({ amcCode, name: s.amc });
+  await db.insert(amcs).values({ amcCode, name: s.amc }).onConflictDoNothing();
   const [amc] = await db.select({ id: amcs.id }).from(amcs).where(eq(amcs.amcCode, amcCode));
-  await db.insert(schemes).ignore().values({
+  await db.insert(schemes).values({
     amcId: amc.id,
     amfiCode: s.code,
     isin: s.isin ?? null,
@@ -42,7 +42,7 @@ export async function schemeRow(db: Conn, code: string): Promise<SchemeRow> {
     category: CATEGORY[s.category],
     subCategory: s.subCategory.slice(0, 64),
     optionType: "GROWTH",
-  });
+  }).onConflictDoNothing();
   const row = await find();
   if (!row) throw new Error(`Scheme ${code} could not be saved`);
   return row;
@@ -82,7 +82,7 @@ async function extrasFor(deps: Deps, codes: string[]): Promise<Map<string, Extra
 async function saveReturns(deps: Deps, code: string, series: NavPoint[]): Promise<fund.Metric[]> {
   const metricsJson = fund.performance(series, source());
   const set = { navDate: series.at(-1)?.date ?? null, metricsJson, updatedAt: deps.now() };
-  await deps.db.insert(schemeReturns).values({ amfiCode: code, ...set }).onDuplicateKeyUpdate({ set });
+  await deps.db.insert(schemeReturns).values({ amfiCode: code, ...set }).onConflictDoUpdate({ target: schemeReturns.amfiCode, set });
   return metricsJson;
 }
 
@@ -134,7 +134,7 @@ export async function refreshReturns(deps: Deps, batch = 20): Promise<void> {
       await deps.db
         .insert(schemeReturns)
         .values({ amfiCode: s.code, metricsJson: fund.performance([], source()), updatedAt })
-        .onDuplicateKeyUpdate({ set: { updatedAt } });
+        .onConflictDoUpdate({ target: schemeReturns.amfiCode, set: { updatedAt } });
       if (++failures >= 3) queue.length = 0; // the service is probably down
     }
   };
@@ -368,7 +368,7 @@ export function watchlistRouter(deps: Deps): Router {
   }));
   r.post("/:schemeId", handle(async (req) => {
     const row = await schemeRow(deps.db, String(req.params.schemeId));
-    await deps.db.insert(watchlistItems).ignore().values({ userId: me(req).userId, schemeId: row.id });
+    await deps.db.insert(watchlistItems).values({ userId: me(req).userId, schemeId: row.id }).onConflictDoNothing();
     return { saved: true };
   }));
   r.delete("/:schemeId", handle(async (req) => {

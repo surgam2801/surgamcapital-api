@@ -205,15 +205,15 @@ describe("a live run", () => {
   });
 
   it("can fill the facts with made-up numbers on a local database, and says so", async () => {
-    await expect(loadSampleFacts(h.deps, "mysql://db.example/api")).rejects.toThrow("local development database only");
-    expect(await loadSampleFacts(h.deps, "sqlite:test")).toBe(5);
+    await expect(loadSampleFacts(h.deps, "postgres://db.example/api")).rejects.toThrow("local development database only");
+    expect(await loadSampleFacts(h.deps, "pglite:memory")).toBe(5);
     const { funds, sourceName } = await liveFunds(h.deps, V1);
     expect(sourceName).toContain("MADE-UP SAMPLE facts for 5 funds, not for real advice");
     for (const f of funds) expect(f).toMatchObject({ managerTenure: expect.any(Number), top10Weight: expect.any(Number), creditQuality: null, durationGap: null });
     const { scored } = await draftShelf(h.deps, funds, sourceName);
     expect(scored.some((f) => f.onShelf)).toBe(true);
 
-    expect(await removeSampleFacts(h.deps, "sqlite:test")).toBe(5);
+    expect(await removeSampleFacts(h.deps, "pglite:memory")).toBe(5);
     expect((await liveFunds(h.deps, V1)).sourceName).not.toContain("SAMPLE");
   });
 });

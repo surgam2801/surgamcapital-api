@@ -36,7 +36,7 @@ export async function draftShelf(ctx: Context, funds: Fund[], sourceName: string
   await checkCodes(rules, funds);
   const scored = scoreFunds(rules, funds);
   const reviewId = await ctx.db.transaction(async (tx) => {
-    const id = insertId(await tx.insert(shelfReviews).values({ sourceName: sourceName.slice(0, 255), rulesVersion: rules.version, createdAt: ctx.now() }));
+    const id = insertId(await tx.insert(shelfReviews).values({ sourceName: sourceName.slice(0, 255), rulesVersion: rules.version, createdAt: ctx.now() }).returning({ id: shelfReviews.id }));
     await tx.insert(fundScores).values(
       scored.map(({ name, category, amfiCode, model, percentiles, failures, score, rank, onShelf, ...measures }) => ({
         reviewId: id,
@@ -78,7 +78,7 @@ export async function importFacts(ctx: Context, funds: Fund[], sourceName: strin
   await ctx.db.transaction(async (tx) => {
     for (const f of funds) {
       const row = { factsJson: Object.fromEntries(FACT_KEYS.filter((k) => f[k] !== null).map((k) => [k, f[k]])), sourceName: sourceName.slice(0, 255), asOf };
-      await tx.insert(fundFacts).values({ amfiCode: f.amfiCode!, ...row }).onDuplicateKeyUpdate({ set: row });
+      await tx.insert(fundFacts).values({ amfiCode: f.amfiCode!, ...row }).onConflictDoUpdate({ target: fundFacts.amfiCode, set: row });
     }
   });
   return funds.length;

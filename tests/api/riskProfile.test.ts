@@ -1,11 +1,6 @@
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import { createRequire } from "node:module";
 import { eq, and } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { riskProfiles, riskQuestionnaires, riskQuestions, riskTierBands } from "../../drizzle/schema";
-import { openDb } from "../../server/api/db";
 import { FIRST_VERSION } from "../../server/api/riskQuestionnaireV1";
 import { activateVersion, activeRules, assess, copyVersion, deleteDraft, loadRules, modelPortfolio, problems, tierFor, type Answers, type Rules } from "../../server/api/riskRules";
 import { signUp, startApi, type Harness } from "./harness";
@@ -204,23 +199,4 @@ describe("a new version of the questionnaire", () => {
     await deleteDraft(db, v3);
     expect(await loadRules(db, v3)).toBeNull();
   });
-});
-
-it("updates an empty table in an older local file, and leaves one with rows alone", async () => {
-  const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite");
-  for (const rows of [0, 1]) {
-    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "surgam-old-")), "api.sqlite");
-    const old = new DatabaseSync(file);
-    old.exec("CREATE TABLE risk_profiles (id INTEGER PRIMARY KEY, investor_id INTEGER, score INTEGER)");
-    if (rows) old.exec("INSERT INTO risk_profiles VALUES (1, 1, 50)");
-    old.close();
-    const { close } = openDb(`sqlite:${file}`);
-    await close();
-    const after = new DatabaseSync(file);
-    const columns = after.prepare("PRAGMA table_info(risk_profiles)").all().map((c: { name: string }) => c.name);
-    expect(columns.includes("capacity_score")).toBe(rows === 0);
-    expect(after.prepare("SELECT count(*) n FROM risk_profiles").get().n).toBe(rows);
-    after.close();
-    fs.rmSync(path.dirname(file), { recursive: true });
-  }
 });

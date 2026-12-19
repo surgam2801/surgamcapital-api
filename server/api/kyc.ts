@@ -53,7 +53,7 @@ async function move(db: Conn, a: Application, to: Status, set: Partial<typeof ky
 async function startOrResume(deps: Deps, id: Identity): Promise<Application> {
   let a = await load(deps.db, id);
   if (!a) {
-    await deps.db.insert(kycApplications).ignore().values({ reference: reference("SC-KYC"), userId: id.userId });
+    await deps.db.insert(kycApplications).values({ reference: reference("SC-KYC"), userId: id.userId }).onConflictDoNothing();
     a = (await load(deps.db, id))!;
   }
   return a.status === "UNDER_REVIEW" ? checkReview(deps, a) : a;

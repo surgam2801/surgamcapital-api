@@ -31,7 +31,7 @@ index.ts       the only file layer 1 imports: createBseClient(config)
 - Idempotent by construction: every outgoing call has a stable reference stored **before** the call (outbox row). Re-running a job never duplicates anything.
 - Secrets only from environment (`BSE_MEMBER_CODE`, `BSE_USER_ID`, `BSE_PASSWORD`, `BSE_API_KEY`, `BSE_BASE_URL`); never committed, logged or sent to the app. PAN and account numbers are decrypted only at the moment of building a request and never logged.
 - Every BSE request/response is stored encrypted in `bse_requests` (INT-001), with sensitive fields redacted in logs.
-- Migrations: one new numbered migration per phase (after `0003`), written with Drizzle and checked on MySQL, not only SQLite.
+- Migrations: one new numbered migration per phase (after `0003`), written with Drizzle and checked on a Postgres server, not only PGlite.
 - Jobs follow the `jobs.ts` pattern: DB lock, safe to run twice, errors logged per item and never stop the loop.
 - Config toggles, not code branches: `BSE_ENABLED`, UAT vs live by base URL. Mocks stay for tests only.
 
@@ -41,7 +41,7 @@ index.ts       the only file layer 1 imports: createBseClient(config)
 - A phase is "done" only when its UAT run passes and the result is written in the phase report.
 
 **Definition of done for every phase**
-`pnpm check` (tsc) clean, `pnpm test` green, new tests for every rule, migration applied on MySQL, docs updated, UAT run recorded, nothing in `server/api` imports `server/bse` except `providers/bse.ts`.
+`pnpm check` (tsc) clean, `pnpm test` green, new tests for every rule, migration applied on Postgres, docs updated, UAT run recorded, nothing in `server/api` imports `server/bse` except `providers/bse.ts`.
 
 ## 2. Phases
 

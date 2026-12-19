@@ -14,9 +14,9 @@ import { startJobs } from "../api/jobs";
 import type { Deps } from "../api/deps";
 
 /** The mobile API needs settings the web app does not. Without them it stays off and says why. */
-function openMobileApi(): Deps | null {
+async function openMobileApi(): Promise<Deps | null> {
   try {
-    return createDeps();
+    return await createDeps();
   } catch (err) {
     console.error(`[api/v1] switched off: ${(err as Error).message}`);
     return null;
@@ -31,7 +31,7 @@ async function startServer() {
   app.use(clearLegacySessionCookie());
 
   // Before the 50 MB parsers below: this API sets its own, smaller limits.
-  const mobile = openMobileApi();
+  const mobile = await openMobileApi();
   if (mobile) {
     app.set("trust proxy", mobile.config.trustProxy);
     app.use("/api/v1", createApiRouter(mobile));

@@ -65,12 +65,12 @@ describe("fund maths", () => {
 
 describe("safety", () => {
   const secret = Buffer.alloc(32, 7).toString("base64");
-  const production = { NODE_ENV: "production", API_MASTER_SECRET: secret, DATABASE_URL: "mysql://u:p@db/surgam", DISTRIBUTOR_NAME: "Surgam", DISTRIBUTOR_ARN: "ARN-1", PUBLIC_BASE_URL: "https://api.example.com" } as NodeJS.ProcessEnv;
+  const production = { NODE_ENV: "production", API_MASTER_SECRET: secret, DATABASE_URL: "postgres://u:p@db/surgam", DISTRIBUTOR_NAME: "Surgam", DISTRIBUTOR_ARN: "ARN-1", PUBLIC_BASE_URL: "https://api.example.com" } as NodeJS.ProcessEnv;
 
   it("will not start in production with missing or test-only settings", () => {
     expect(() => loadConfig({} as NodeJS.ProcessEnv)).toThrow(/API_MASTER_SECRET is not set.*DATABASE_URL is not set/);
     expect(() => loadConfig({ ...production, DEV_FIXED_OTP: "123456" })).toThrow(/DEV_FIXED_OTP/);
-    expect(() => loadConfig({ ...production, DATABASE_URL: "sqlite:x" })).toThrow(/MySQL/);
+    expect(() => loadConfig({ ...production, DATABASE_URL: "pglite:x" })).toThrow(/postgres:\/\/ URL/);
     expect(() => loadConfig({ ...production, API_MASTER_SECRET: "c2hvcnQ=" })).toThrow(/32 bytes/);
     expect(loadConfig(production)).toMatchObject({ isLocal: false, jobsEnabled: false, fixedOtp: null });
   });

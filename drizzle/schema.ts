@@ -18,17 +18,7 @@ import { relations } from "drizzle-orm";
 // 1. IDENTITY, USERS & ROLES (FND-01, FND-02, FND-03)
 // ============================================================================
 
-export const usersRoleEnum = pgEnum("users_role", [
-  "INVESTOR",
-  "PARTNER_MFD",
-  "PARTNER_STAFF",
-  "SURGAM_RM",
-  "OPS_EXECUTIVE",
-  "COMPLIANCE_OFFICER",
-  "PRINCIPAL_OFFICER",
-  "FINANCE_CONTROLLER",
-  "PLATFORM_ADMIN",
-]);
+export const usersRoleEnum = pgEnum("users_role", ["INVESTOR", "PARTNER_MFD", "PARTNER_STAFF", "SURGAM_RM", "OPS_EXECUTIVE", "COMPLIANCE_OFFICER", "PRINCIPAL_OFFICER", "FINANCE_CONTROLLER", "PLATFORM_ADMIN"]);
 export const usersStatusEnum = pgEnum("users_status", ["ACTIVE", "SUSPENDED", "BLOCKED"]);
 export const usersLanguageEnum = pgEnum("users_language", ["en", "hi", "mr"]);
 export const usersThemeEnum = pgEnum("users_theme", ["light", "dark", "rose"]);
@@ -90,7 +80,7 @@ export const investorProfiles = pgTable("investor_profiles", {
   panNumberMasked: varchar("pan_number_masked", { length: 16 }), // e.g. "******234F"
   panHash: varchar("pan_hash", { length: 64 }).unique(),
   kraStatus: investorProfilesKraStatusEnum("kra_status").default("NOT_CHECKED").notNull(),
-    dateOfBirth: date("date_of_birth", { mode: "string" }),
+  dateOfBirth: date("date_of_birth", { mode: "string" }),
   gender: investorProfilesGenderEnum("gender"),
   taxStatus: investorProfilesTaxStatusEnum("tax_status").default("RESIDENT_INDIVIDUAL").notNull(),
   pepFlag: boolean("pep_flag").default(false).notNull(), // Politically Exposed Person
@@ -99,6 +89,56 @@ export const investorProfiles = pgTable("investor_profiles", {
   nomineeOptOutAt: timestamp("nominee_opt_out_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
+
+// What an exchange needs to know about the investor beyond KYC (occupation, income, address, FATCA answers).
+// Values are our own neutral codes; the exchange layer translates them. One row per investor.
+export const investorExchangeProfilesOccupationEnum = pgEnum("investor_exchange_profiles_occupation", ["BUSINESS", "SERVICE", "PROFESSIONAL", "AGRICULTURE", "RETIRED", "HOUSEWIFE", "STUDENT", "OTHER"]);
+export const investorExchangeProfilesIncomeSlabEnum = pgEnum("investor_exchange_profiles_income_slab", ["BELOW_1_LAKH", "1_TO_5_LAKH", "5_TO_10_LAKH", "10_TO_25_LAKH", "25_LAKH_TO_1_CRORE", "ABOVE_1_CRORE"]);
+export const investorExchangeProfilesSourceOfWealthEnum = pgEnum("investor_exchange_profiles_source_of_wealth", ["SALARY", "BUSINESS_INCOME", "GIFT", "ANCESTRAL_PROPERTY", "RENTAL_INCOME", "PRIZE_MONEY", "ROYALTY", "OTHER"]);
+export const investorExchangeProfilesPepStatusEnum = pgEnum("investor_exchange_profiles_pep_status", ["NO", "YES", "RELATIVE"]);
+export const investorExchangeProfiles = pgTable("investor_exchange_profiles", {
+  id: integer("id").primaryKey().generatedByDefaultAsIdentity(),
+  investorId: integer("investor_id").notNull().unique(),
+  occupation: investorExchangeProfilesOccupationEnum("occupation").notNull(),
+  incomeSlab: investorExchangeProfilesIncomeSlabEnum("income_slab").notNull(),
+  sourceOfWealth: investorExchangeProfilesSourceOfWealthEnum("source_of_wealth").notNull(),
+  pepStatus: investorExchangeProfilesPepStatusEnum("pep_status").default("NO").notNull(),
+  birthPlace: varchar("birth_place", { length: 40 }).notNull(),
+  birthCountry: varchar("birth_country", { length: 2 }).default("IN").notNull(), // ISO code
+  taxResidencyCountry: varchar("tax_residency_country", { length: 2 }).default("IN").notNull(),
+  addressLine1: varchar("address_line_1", { length: 40 }).notNull(),
+  addressLine2: varchar("address_line_2", { length: 40 }),
+  addressLine3: varchar("address_line_3", { length: 40 }),
+  city: varchar("city", { length: 35 }).notNull(),
+  stateCode: varchar("state_code", { length: 2 }).notNull(), // exchange state codes, e.g. MA
+  pincode: varchar("pincode", { length: 6 }).notNull(),
+  country: varchar("country", { length: 2 }).default("IN").notNull(),
+  ckycNumber: varchar("ckyc_number", { length: 14 }),
+  fatcaConfirmedAt: timestamp("fatca_confirmed_at", { withTimezone: true }).notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().$onUpdate(() => new Date()).notNull(),
+});
+
+// Every call to the exchange: written before it is sent and completed when the reply (or the silence) is known.
+// Requests and replies are encrypted, and passwords and session tokens are removed before they get here.
+export const bseRequestsStatusEnum = pgEnum("bse_requests_status", ["SENT", "OK", "FAILED", "UNKNOWN"]);
+export const bseRequests = pgTable("bse_requests", {
+  id: integer("id").primaryKey().generatedByDefaultAsIdentity(),
+  correlationId: varchar("correlation_id", { length: 40 }).notNull().unique(),
+  service: varchar("service", { length: 32 }).notNull(),
+  operation: varchar("operation", { length: 64 }).notNull(),
+  reference: varchar("reference", { length: 64 }), // our order number, client code and so on
+  url: varchar("url", { length: 255 }).notNull(),
+  // SENT until the reply is known. UNKNOWN means we do not know whether BSE acted: look before sending again.
+  status: bseRequestsStatusEnum("status").default("SENT").notNull(),
+  httpStatus: integer("http_status"),
+  requestEncrypted: text("request_encrypted").notNull(),
+  responseEncrypted: text("response_encrypted"),
+  error: varchar("error", { length: 255 }),
+  durationMs: integer("duration_ms"),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  completedAt: timestamp("completed_at", { withTimezone: true }),
+}, (t) => [index("bse_requests_reference_idx").on(t.reference), index("bse_requests_status_idx").on(t.status)]);
 
 // ============================================================================
 // 2. COMPLIANCE, VERIFICATION & DPDP (ONB-04, ONB-08, FND-06, CMP-01)
@@ -118,6 +158,8 @@ export const bankAccounts = pgTable("bank_accounts", {
   pennyDropStatus: bankAccountsPennyDropStatusEnum("penny_drop_status").default("PENDING").notNull(),
   pennyDropNameMatchScore: numeric("penny_drop_name_match_score", { precision: 5, scale: 2 }),
   isPrimary: boolean("is_primary").default(true).notNull(),
+  // When this account was registered with the exchange. Empty until then.
+  exchangeSyncedAt: timestamp("exchange_synced_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 }, (t) => [uniqueIndex("bank_accounts_investor_hash_uq").on(t.investorId, t.accountHash)]);
 
@@ -131,22 +173,88 @@ export const nominees = pgTable("nominees", {
   isMinor: boolean("is_minor").default(false).notNull(),
   guardianName: varchar("guardian_name", { length: 255 }),
   guardianPanMasked: varchar("guardian_pan_masked", { length: 16 }),
+  // The nominee's own PAN is optional. Kept encrypted; only the masked form is ever shown.
+  panEncrypted: varchar("pan_encrypted", { length: 255 }),
+  panMasked: varchar("pan_masked", { length: 16 }),
   optOutSigned: boolean("opt_out_signed").default(false).notNull(),
   removedAt: timestamp("removed_at", { withTimezone: true }), // replaced nominees are kept for the record
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 }, (t) => [index("nominees_investor_idx").on(t.investorId)]);
 
-export const riskProfilesTierEnum = pgEnum("risk_profiles_tier", ["CONSERVATIVE", "MODERATE", "GROWTH", "AGGRESSIVE"]);
+export const riskProfilesTierEnum = pgEnum("risk_profiles_tier", ["CONSERVATIVE", "MODERATE", "MODERATELY_AGGRESSIVE", "AGGRESSIVE"]);
 export const riskProfiles = pgTable("risk_profiles", {
   id: integer("id").primaryKey().generatedByDefaultAsIdentity(),
   investorId: integer("investor_id").notNull(),
-  score: integer("score").notNull(), // 1 to 99 (Surgam Risk Number)
+  capacityScore: integer("capacity_score").notNull(), // the CAPACITY section total: the loss the finances can bear
+  toleranceScore: integer("tolerance_score").notNull(), // the TOLERANCE section total: the loss the investor can stomach
+  score: integer("score").notNull(), // the lower of the two; decides the tier
   tier: riskProfilesTierEnum("tier").notNull(),
-  responsesJson: jsonb("responses_json").notNull(),
-  version: integer("version").default(1).notNull(),
+  responsesJson: jsonb("responses_json").notNull(), // question code -> number of the chosen answer, from 1
+  version: integer("version").default(1).notNull(), // of the questionnaire; its rules explain this profile
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(), // 12-month expiry (ONB-08)
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-});
+}, (t) => [index("risk_profiles_investor_idx").on(t.investorId)]); // every retake is kept; the newest counts
+
+// The risk questionnaire and its rules, kept as data so the advisory team can change them without a
+// release. Each change is a new version: copy the active one, edit the draft, check it, activate it.
+// A version that has been active is never edited, because saved profiles are explained by it.
+// npm run risk -- help
+export const riskQuestionnairesStatusEnum = pgEnum("risk_questionnaires_status", ["DRAFT", "ACTIVE", "RETIRED"]);
+export const riskQuestionnaires = pgTable("risk_questionnaires", {
+  id: integer("id").primaryKey().generatedByDefaultAsIdentity(),
+  version: integer("version").notNull(),
+  status: riskQuestionnairesStatusEnum("status").default("DRAFT").notNull(),
+  validMonths: integer("valid_months").notNull(), // how long a profile lasts before it must be retaken
+  note: varchar("note", { length: 255 }), // what changed in this version
+  approvedBy: varchar("approved_by", { length: 255 }),
+  activatedAt: timestamp("activated_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+}, (t) => [uniqueIndex("risk_questionnaires_version_idx").on(t.version)]);
+
+export const riskQuestionsSectionEnum = pgEnum("risk_questions_section", ["CAPACITY", "TOLERANCE"]);
+export const riskQuestions = pgTable("risk_questions", {
+  id: integer("id").primaryKey().generatedByDefaultAsIdentity(),
+  version: integer("version").notNull(),
+  code: varchar("code", { length: 32 }).notNull(), // the API's name for it, such as age
+  // CAPACITY: the loss the finances can bear. TOLERANCE: the loss the investor can stomach.
+  section: riskQuestionsSectionEnum("section").notNull(),
+  position: integer("position").notNull(), // order within the section
+  textEn: varchar("text_en", { length: 500 }).notNull(),
+  textHi: varchar("text_hi", { length: 500 }), // English is shown when a translation is missing
+  textMr: varchar("text_mr", { length: 500 }),
+}, (t) => [uniqueIndex("risk_questions_code_idx").on(t.version, t.code)]);
+
+export const riskAnswerOptions = pgTable("risk_answer_options", {
+  id: integer("id").primaryKey().generatedByDefaultAsIdentity(),
+  questionId: integer("question_id").notNull(),
+  number: integer("number").notNull(), // 1, 2, 3... in the order shown; the app sends this back
+  points: integer("points").notNull(), // higher means the investor can take more risk
+  textEn: varchar("text_en", { length: 255 }).notNull(),
+  textHi: varchar("text_hi", { length: 255 }),
+  textMr: varchar("text_mr", { length: 255 }),
+}, (t) => [uniqueIndex("risk_answer_options_number_idx").on(t.questionId, t.number)]);
+
+/** Which tier a section total falls in. The bands must cover every possible total, without overlap. */
+export const riskTierBandsTierEnum = pgEnum("risk_tier_bands_tier", ["CONSERVATIVE", "MODERATE", "MODERATELY_AGGRESSIVE", "AGGRESSIVE"]);
+export const riskTierBands = pgTable("risk_tier_bands", {
+  id: integer("id").primaryKey().generatedByDefaultAsIdentity(),
+  version: integer("version").notNull(),
+  tier: riskTierBandsTierEnum("tier").notNull(),
+  minScore: integer("min_score").notNull(),
+  maxScore: integer("max_score").notNull(), // inclusive
+}, (t) => [uniqueIndex("risk_tier_bands_tier_idx").on(t.version, t.tier)]);
+
+/** The model portfolio for a tier and the years left to a goal. Each tier's rows run from 0 years with no gap, the last open-ended. */
+export const riskModelPortfoliosTierEnum = pgEnum("risk_model_portfolios_tier", ["CONSERVATIVE", "MODERATE", "MODERATELY_AGGRESSIVE", "AGGRESSIVE"]);
+export const riskModelPortfoliosPortfolioEnum = pgEnum("risk_model_portfolios_portfolio", ["SHORT_TERM_GOAL", "RETIREE", "GROWTH_LITE", "GROWTH"]);
+export const riskModelPortfolios = pgTable("risk_model_portfolios", {
+  id: integer("id").primaryKey().generatedByDefaultAsIdentity(),
+  version: integer("version").notNull(),
+  tier: riskModelPortfoliosTierEnum("tier").notNull(),
+  fromYears: integer("from_years").notNull(),
+  toYears: integer("to_years"), // exclusive; null for no upper limit
+  portfolio: riskModelPortfoliosPortfolioEnum("portfolio").notNull(),
+}, (t) => [uniqueIndex("risk_model_portfolios_band_idx").on(t.version, t.tier, t.fromYears)]);
 
 export const dpdpConsentStore = pgTable("dpdp_consent_store", {
   id: integer("id").primaryKey().generatedByDefaultAsIdentity(),
@@ -290,32 +398,19 @@ export const orderBaskets = pgTable("order_baskets", {
   index("order_baskets_investor_status_idx").on(t.investorId, t.status),
 ]);
 
-export const ordersOrderTypeEnum = pgEnum("orders_order_type", [
-  "PURCHASE",
-  "SIP",
-  "REDEMPTION",
-  "SWITCH",
-  "STP",
-  "SWP",
-  "CANCELLATION",
-]);
+export const ordersOrderTypeEnum = pgEnum("orders_order_type", ["PURCHASE", "SIP", "REDEMPTION", "SWITCH", "STP", "SWP", "CANCELLATION"]);
 export const ordersApprovalStatusEnum = pgEnum("orders_approval_status", ["PENDING_APPROVAL", "APPROVED", "REJECTED", "EXPIRED"]);
 export const ordersApprovalChannelEnum = pgEnum("orders_approval_channel", ["WHATSAPP_OTP", "SMS_OTP", "APP_BIOMETRIC"]);
 export const ordersSuitabilityStatusEnum = pgEnum("orders_suitability_status", ["PASSED", "OVERRIDDEN_WITH_CONSENT", "BLOCKED", "NOT_ASSESSED"]);
-export const ordersExchangeStatusEnum = pgEnum("orders_exchange_status", [
-  "QUEUED",
-  "SUBMITTED",
-  "ACCEPTED",
-  "REJECTED",
-  "ALLOTTED",
-  "FAILED",
-]);
+export const ordersExchangeStatusEnum = pgEnum("orders_exchange_status", ["QUEUED", "SUBMITTED", "ACCEPTED", "REJECTED", "ALLOTTED", "FAILED"]);
 export const orders = pgTable("orders", {
   id: integer("id").primaryKey().generatedByDefaultAsIdentity(),
   orderNumber: varchar("order_number", { length: 64 }).notNull().unique(),
   basketId: integer("basket_id"), // empty for orders created outside the app
   goalId: integer("goal_id"),
   exchangeRefId: varchar("exchange_ref_id", { length: 64 }),
+  // Where the investor confirms this order with the fund house. Set while the exchange waits for it.
+  authUrl: varchar("auth_url", { length: 512 }),
   investorId: integer("investor_id").notNull(),
   partnerId: integer("partner_id"),
   folioId: integer("folio_id"),
@@ -471,14 +566,7 @@ export const targetAllocations = pgTable("target_allocations", {
 // 6. SURVEILLANCE, COMPLIANCE & BROKERAGE (CMP-01..07, PAY-01..06)
 // ============================================================================
 
-export const complianceAlertsAlertTypeEnum = pgEnum("compliance_alerts_alert_type", [
-  "RISK_MISMATCH",
-  "CHURN_SWITCH_UNDER_12M",
-  "REDEMPTION_POST_BANK_CHANGE",
-  "AML_HIGH_VALUE",
-  "PARTNER_REGISTRATION_LAPSE",
-  "CHANNEL_CONFLICT_ATTEMPT",
-]);
+export const complianceAlertsAlertTypeEnum = pgEnum("compliance_alerts_alert_type", ["RISK_MISMATCH", "CHURN_SWITCH_UNDER_12M", "REDEMPTION_POST_BANK_CHANGE", "AML_HIGH_VALUE", "PARTNER_REGISTRATION_LAPSE", "CHANNEL_CONFLICT_ATTEMPT"]);
 export const complianceAlertsSeverityEnum = pgEnum("compliance_alerts_severity", ["LOW", "MEDIUM", "HIGH", "CRITICAL"]);
 export const complianceAlertsStatusEnum = pgEnum("compliance_alerts_status", ["OPEN", "INVESTIGATING", "RESOLVED", "REPORTED_TO_PO"]);
 export const complianceAlerts = pgTable("compliance_alerts", {
@@ -601,15 +689,7 @@ export const familyGroupMembers = pgTable("family_group_members", {
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 }, (t) => [uniqueIndex("family_group_members_uq").on(t.familyGroupId, t.investorId), index("family_group_members_investor_idx").on(t.investorId)]);
 
-export const kycApplicationsStatusEnum = pgEnum("kyc_applications_status", [
-  "NOT_STARTED",
-  "OTP_SENT",
-  "SELFIE_REQUIRED",
-  "READY_TO_SUBMIT",
-  "UNDER_REVIEW",
-  "COMPLETED",
-  "REJECTED",
-]);
+export const kycApplicationsStatusEnum = pgEnum("kyc_applications_status", ["NOT_STARTED", "OTP_SENT", "SELFIE_REQUIRED", "READY_TO_SUBMIT", "UNDER_REVIEW", "COMPLETED", "REJECTED"]);
 export const kycApplications = pgTable("kyc_applications", {
   id: integer("id").primaryKey().generatedByDefaultAsIdentity(),
   reference: varchar("reference", { length: 32 }).notNull().unique(),
@@ -668,6 +748,108 @@ export const schemeRecommendations = pgTable("scheme_recommendations", {
   validTo: date("valid_to", { mode: "string" }),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 }, (t) => [index("scheme_recommendations_scheme_idx").on(t.schemeId)]);
+
+// One quarterly fund review. Approving it makes its shelf the only funds that may be recommended.
+export const shelfReviewsStatusEnum = pgEnum("shelf_reviews_status", ["DRAFT", "APPROVED"]);
+export const shelfReviews = pgTable("shelf_reviews", {
+  id: integer("id").primaryKey().generatedByDefaultAsIdentity(),
+  sourceName: varchar("source_name", { length: 255 }).notNull(), // the file the numbers came from
+  status: shelfReviewsStatusEnum("status").default("DRAFT").notNull(),
+  approvedBy: varchar("approved_by", { length: 255 }), // a name: staff have no sign-in yet
+  approvedAt: timestamp("approved_at", { withTimezone: true }),
+  validTo: date("valid_to", { mode: "string" }),
+  rulesVersion: integer("rules_version"), // the fund scoring rules it was scored under; empty means 1
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
+// The fund scoring rules, kept as data so the advisory team can change them without a release: the
+// settings, the score weights, the filters, the categories scored and their benchmarks, and the funds
+// that stand in for index values. Each change is a new version: copy the one in use, edit the draft,
+// check it, activate it. A version that has been in use is never edited, because drafts and shelves
+// scored under it are explained by it. npm run shelf -- rules help
+export const fundScoringVersionsStatusEnum = pgEnum("fund_scoring_versions_status", ["DRAFT", "ACTIVE", "RETIRED"]);
+export const fundScoringVersions = pgTable("fund_scoring_versions", {
+  id: integer("id").primaryKey().generatedByDefaultAsIdentity(),
+  version: integer("version").notNull(),
+  status: fundScoringVersionsStatusEnum("status").default("DRAFT").notNull(),
+  minCoverage: integer("min_coverage").notNull(), // % of the weight that needs real numbers before a score is given
+  shelfSize: integer("shelf_size").notNull(), // funds per category on the shelf, at most
+  minShelfScore: integer("min_shelf_score"), // a fund under it stays off the shelf; empty for no minimum
+  cheapestTerPct: integer("cheapest_ter_pct"), // a fund's TER must be among the cheapest this % of its category; empty for no filter
+  shelfValidMonths: integer("shelf_valid_months").notNull(), // how long a signed-off shelf lasts
+  factsMaxAgeDays: integer("facts_max_age_days").notNull(), // older numbers from fund_facts are not used
+  riskFreeAmfiCode: varchar("risk_free_amfi_code", { length: 32 }).notNull(), // the fund whose returns stand for the risk-free rate
+  note: varchar("note", { length: 255 }), // what changed in this version
+  approvedBy: varchar("approved_by", { length: 255 }),
+  activatedAt: timestamp("activated_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+}, (t) => [uniqueIndex("fund_scoring_versions_version_idx").on(t.version)]);
+
+/** What makes up a score. The weights of each model add up to 100. */
+export const fundScoringFactorsModelEnum = pgEnum("fund_scoring_factors_model", ["EQUITY", "DEBT"]);
+export const fundScoringFactors = pgTable("fund_scoring_factors", {
+  id: integer("id").primaryKey().generatedByDefaultAsIdentity(),
+  version: integer("version").notNull(),
+  model: fundScoringFactorsModelEnum("model").notNull(),
+  measure: varchar("measure", { length: 32 }).notNull(), // such as sortino; see MEASURES in server/api/fundScore.ts
+  weight: integer("weight").notNull(),
+  lowerIsBetter: boolean("lower_is_better").default(false).notNull(),
+}, (t) => [uniqueIndex("fund_scoring_factors_measure_idx").on(t.version, t.model, t.measure)]);
+
+/** Minimums a fund must meet to go on the shelf. A fund without the number fails too. */
+export const fundScoringFiltersModelEnum = pgEnum("fund_scoring_filters_model", ["EQUITY", "DEBT"]);
+export const fundScoringFilters = pgTable("fund_scoring_filters", {
+  id: integer("id").primaryKey().generatedByDefaultAsIdentity(),
+  version: integer("version").notNull(),
+  model: fundScoringFiltersModelEnum("model").notNull(),
+  measure: varchar("measure", { length: 32 }).notNull(), // trackRecord in years, aum in crore, managerTenure in years
+  minValue: numeric("min_value", { precision: 12, scale: 2 }).notNull(),
+}, (t) => [uniqueIndex("fund_scoring_filters_measure_idx").on(t.version, t.model, t.measure)]);
+
+/** The SEBI categories that are scored. A category not listed (hybrid, index, sectoral) is not scored. */
+export const fundScoringCategoriesModelEnum = pgEnum("fund_scoring_categories_model", ["EQUITY", "DEBT"]);
+export const fundScoringCategories = pgTable("fund_scoring_categories", {
+  id: integer("id").primaryKey().generatedByDefaultAsIdentity(),
+  version: integer("version").notNull(),
+  category: varchar("category", { length: 64 }).notNull(), // AMFI's name; old and new names of a category count as one
+  model: fundScoringCategoriesModelEnum("model").notNull(),
+  benchmarkJson: jsonb("benchmark_json"), // equity: index code -> share, adding up to 1, such as {"NIFTY_100_TRI": 1}
+}, (t) => [uniqueIndex("fund_scoring_categories_category_idx").on(t.version, t.category)]);
+
+/** The index fund whose returns stand in for an index while benchmark_index_values has no values for it. */
+export const fundScoringIndices = pgTable("fund_scoring_indices", {
+  id: integer("id").primaryKey().generatedByDefaultAsIdentity(),
+  version: integer("version").notNull(),
+  code: varchar("code", { length: 32 }).notNull(), // as in benchmark_index_values, such as NIFTY_100_TRI
+  standInAmfiCode: varchar("stand_in_amfi_code", { length: 32 }).notNull(), // a Direct plan that tracks the index
+  standInName: varchar("stand_in_name", { length: 255 }).notNull(),
+}, (t) => [uniqueIndex("fund_scoring_indices_code_idx").on(t.version, t.code)]);
+
+// Every fund in a review, also those that failed, so a decision can be explained later.
+export const fundScoresModelEnum = pgEnum("fund_scores_model", ["EQUITY", "DEBT"]);
+export const fundScores = pgTable("fund_scores", {
+  id: integer("id").primaryKey().generatedByDefaultAsIdentity(),
+  reviewId: integer("review_id").notNull(),
+  amfiCode: varchar("amfi_code", { length: 32 }),
+  fundName: varchar("fund_name", { length: 255 }).notNull(),
+  category: varchar("category", { length: 64 }).notNull(),
+  model: fundScoresModelEnum("model").notNull(),
+  measuresJson: jsonb("measures_json").notNull(),
+  percentilesJson: jsonb("percentiles_json").notNull(), // 100 is the best in the category
+  failuresJson: jsonb("failures_json").notNull(),
+  score: numeric("score", { precision: 5, scale: 2 }), // 0 to 100; empty when a factor is missing
+  categoryRank: integer("category_rank"), // among the funds that pass every filter
+  onShelf: boolean("on_shelf").default(false).notNull(),
+}, (t) => [index("fund_scores_review_idx").on(t.reviewId)]);
+
+// What no free source publishes: manager tenure, portfolio and style. Loaded from a sheet for now; a
+// data provider can fill the same table.
+export const fundFacts = pgTable("fund_facts", {
+  amfiCode: varchar("amfi_code", { length: 32 }).primaryKey(),
+  factsJson: jsonb("facts_json").notNull(),
+  sourceName: varchar("source_name", { length: 255 }).notNull(),
+  asOf: date("as_of", { mode: "string" }).notNull(),
+});
 
 // Feeds "Advisor service share" on the fund page.
 export const schemeCommissionRates = pgTable("scheme_commission_rates", {
@@ -798,3 +980,4 @@ export const ordersRelations = relations(orders, ({ one }) => ({
   scheme: one(schemes, { fields: [orders.schemeId], references: [schemes.id] }),
   folio: one(folios, { fields: [orders.folioId], references: [folios.id] }),
 }));
+

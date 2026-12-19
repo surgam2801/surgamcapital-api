@@ -1,6 +1,7 @@
 CREATE TYPE "public"."amcs_rta_type" AS ENUM('CAMS', 'KFINTECH');--> statement-breakpoint
 CREATE TYPE "public"."bank_accounts_account_type" AS ENUM('SAVINGS', 'CURRENT', 'NRE', 'NRO');--> statement-breakpoint
 CREATE TYPE "public"."bank_accounts_penny_drop_status" AS ENUM('PENDING', 'VERIFIED', 'FAILED', 'MISMATCH');--> statement-breakpoint
+CREATE TYPE "public"."bse_requests_status" AS ENUM('SENT', 'OK', 'FAILED', 'UNKNOWN');--> statement-breakpoint
 CREATE TYPE "public"."callback_requests_status" AS ENUM('REQUESTED', 'ASSIGNED', 'DONE', 'CANCELLED');--> statement-breakpoint
 CREATE TYPE "public"."compliance_alerts_alert_type" AS ENUM('RISK_MISMATCH', 'CHURN_SWITCH_UNDER_12M', 'REDEMPTION_POST_BANK_CHANGE', 'AML_HIGH_VALUE', 'PARTNER_REGISTRATION_LAPSE', 'CHANNEL_CONFLICT_ATTEMPT');--> statement-breakpoint
 CREATE TYPE "public"."compliance_alerts_severity" AS ENUM('LOW', 'MEDIUM', 'HIGH', 'CRITICAL');--> statement-breakpoint
@@ -9,6 +10,15 @@ CREATE TYPE "public"."content_items_item_type" AS ENUM('ARTICLE', 'PAGE', 'ASSIS
 CREATE TYPE "public"."content_items_language" AS ENUM('en', 'hi', 'mr');--> statement-breakpoint
 CREATE TYPE "public"."family_group_members_access_status" AS ENUM('INVITED', 'GRANTED', 'REVOKED');--> statement-breakpoint
 CREATE TYPE "public"."folios_holding_mode" AS ENUM('SINGLE', 'JOINT', 'ANYONE_SURVIVOR');--> statement-breakpoint
+CREATE TYPE "public"."fund_scores_model" AS ENUM('EQUITY', 'DEBT');--> statement-breakpoint
+CREATE TYPE "public"."fund_scoring_categories_model" AS ENUM('EQUITY', 'DEBT');--> statement-breakpoint
+CREATE TYPE "public"."fund_scoring_factors_model" AS ENUM('EQUITY', 'DEBT');--> statement-breakpoint
+CREATE TYPE "public"."fund_scoring_filters_model" AS ENUM('EQUITY', 'DEBT');--> statement-breakpoint
+CREATE TYPE "public"."fund_scoring_versions_status" AS ENUM('DRAFT', 'ACTIVE', 'RETIRED');--> statement-breakpoint
+CREATE TYPE "public"."investor_exchange_profiles_income_slab" AS ENUM('BELOW_1_LAKH', '1_TO_5_LAKH', '5_TO_10_LAKH', '10_TO_25_LAKH', '25_LAKH_TO_1_CRORE', 'ABOVE_1_CRORE');--> statement-breakpoint
+CREATE TYPE "public"."investor_exchange_profiles_occupation" AS ENUM('BUSINESS', 'SERVICE', 'PROFESSIONAL', 'AGRICULTURE', 'RETIRED', 'HOUSEWIFE', 'STUDENT', 'OTHER');--> statement-breakpoint
+CREATE TYPE "public"."investor_exchange_profiles_pep_status" AS ENUM('NO', 'YES', 'RELATIVE');--> statement-breakpoint
+CREATE TYPE "public"."investor_exchange_profiles_source_of_wealth" AS ENUM('SALARY', 'BUSINESS_INCOME', 'GIFT', 'ANCESTRAL_PROPERTY', 'RENTAL_INCOME', 'PRIZE_MONEY', 'ROYALTY', 'OTHER');--> statement-breakpoint
 CREATE TYPE "public"."investor_profiles_gender" AS ENUM('MALE', 'FEMALE', 'OTHER');--> statement-breakpoint
 CREATE TYPE "public"."investor_profiles_kra_status" AS ENUM('VALIDATED', 'REGISTERED', 'ON_HOLD', 'REJECTED', 'NOT_CHECKED');--> statement-breakpoint
 CREATE TYPE "public"."investor_profiles_tax_status" AS ENUM('RESIDENT_INDIVIDUAL', 'NRI', 'HUF', 'MINOR');--> statement-breakpoint
@@ -31,10 +41,16 @@ CREATE TYPE "public"."payments_status" AS ENUM('PENDING', 'SUCCESS', 'FAILED');-
 CREATE TYPE "public"."recurring_plans_frequency" AS ENUM('MONTHLY', 'QUARTERLY');--> statement-breakpoint
 CREATE TYPE "public"."recurring_plans_plan_type" AS ENUM('SIP', 'STP', 'SWP');--> statement-breakpoint
 CREATE TYPE "public"."recurring_plans_status" AS ENUM('ACTIVE', 'PAUSED', 'STOPPED');--> statement-breakpoint
-CREATE TYPE "public"."risk_profiles_tier" AS ENUM('CONSERVATIVE', 'MODERATE', 'GROWTH', 'AGGRESSIVE');--> statement-breakpoint
+CREATE TYPE "public"."risk_model_portfolios_portfolio" AS ENUM('SHORT_TERM_GOAL', 'RETIREE', 'GROWTH_LITE', 'GROWTH');--> statement-breakpoint
+CREATE TYPE "public"."risk_model_portfolios_tier" AS ENUM('CONSERVATIVE', 'MODERATE', 'MODERATELY_AGGRESSIVE', 'AGGRESSIVE');--> statement-breakpoint
+CREATE TYPE "public"."risk_profiles_tier" AS ENUM('CONSERVATIVE', 'MODERATE', 'MODERATELY_AGGRESSIVE', 'AGGRESSIVE');--> statement-breakpoint
+CREATE TYPE "public"."risk_questionnaires_status" AS ENUM('DRAFT', 'ACTIVE', 'RETIRED');--> statement-breakpoint
+CREATE TYPE "public"."risk_questions_section" AS ENUM('CAPACITY', 'TOLERANCE');--> statement-breakpoint
+CREATE TYPE "public"."risk_tier_bands_tier" AS ENUM('CONSERVATIVE', 'MODERATE', 'MODERATELY_AGGRESSIVE', 'AGGRESSIVE');--> statement-breakpoint
 CREATE TYPE "public"."schemes_category" AS ENUM('EQUITY', 'DEBT', 'HYBRID', 'SOLUTION', 'OTHER');--> statement-breakpoint
 CREATE TYPE "public"."schemes_option_type" AS ENUM('GROWTH', 'IDCW_PAYOUT', 'IDCW_REINVESTMENT');--> statement-breakpoint
 CREATE TYPE "public"."schemes_plan_type" AS ENUM('REGULAR');--> statement-breakpoint
+CREATE TYPE "public"."shelf_reviews_status" AS ENUM('DRAFT', 'APPROVED');--> statement-breakpoint
 CREATE TYPE "public"."sip_instalments_status" AS ENUM('DUE', 'PAID', 'SUBMITTED', 'ALLOTTED', 'FAILED', 'SKIPPED');--> statement-breakpoint
 CREATE TYPE "public"."support_conversations_status" AS ENUM('OPEN', 'CLOSED');--> statement-breakpoint
 CREATE TYPE "public"."support_messages_sender_type" AS ENUM('INVESTOR', 'ADVISOR');--> statement-breakpoint
@@ -64,6 +80,7 @@ CREATE TABLE "bank_accounts" (
 	"penny_drop_status" "bank_accounts_penny_drop_status" DEFAULT 'PENDING' NOT NULL,
 	"penny_drop_name_match_score" numeric(5, 2),
 	"is_primary" boolean DEFAULT true NOT NULL,
+	"exchange_synced_at" timestamp with time zone,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
@@ -72,6 +89,24 @@ CREATE TABLE "benchmark_index_values" (
 	"benchmark_code" varchar(64) NOT NULL,
 	"value_on" date NOT NULL,
 	"close_value" numeric(14, 4) NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE "bse_requests" (
+	"id" integer PRIMARY KEY GENERATED BY DEFAULT AS IDENTITY (sequence name "bse_requests_id_seq" INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 START WITH 1 CACHE 1),
+	"correlation_id" varchar(40) NOT NULL,
+	"service" varchar(32) NOT NULL,
+	"operation" varchar(64) NOT NULL,
+	"reference" varchar(64),
+	"url" varchar(255) NOT NULL,
+	"status" "bse_requests_status" DEFAULT 'SENT' NOT NULL,
+	"http_status" integer,
+	"request_encrypted" text NOT NULL,
+	"response_encrypted" text,
+	"error" varchar(255),
+	"duration_ms" integer,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"completed_at" timestamp with time zone,
+	CONSTRAINT "bse_requests_correlation_id_unique" UNIQUE("correlation_id")
 );
 --> statement-breakpoint
 CREATE TABLE "callback_requests" (
@@ -154,6 +189,78 @@ CREATE TABLE "folios" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
+CREATE TABLE "fund_facts" (
+	"amfi_code" varchar(32) PRIMARY KEY NOT NULL,
+	"facts_json" jsonb NOT NULL,
+	"source_name" varchar(255) NOT NULL,
+	"as_of" date NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE "fund_scores" (
+	"id" integer PRIMARY KEY GENERATED BY DEFAULT AS IDENTITY (sequence name "fund_scores_id_seq" INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 START WITH 1 CACHE 1),
+	"review_id" integer NOT NULL,
+	"amfi_code" varchar(32),
+	"fund_name" varchar(255) NOT NULL,
+	"category" varchar(64) NOT NULL,
+	"model" "fund_scores_model" NOT NULL,
+	"measures_json" jsonb NOT NULL,
+	"percentiles_json" jsonb NOT NULL,
+	"failures_json" jsonb NOT NULL,
+	"score" numeric(5, 2),
+	"category_rank" integer,
+	"on_shelf" boolean DEFAULT false NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE "fund_scoring_categories" (
+	"id" integer PRIMARY KEY GENERATED BY DEFAULT AS IDENTITY (sequence name "fund_scoring_categories_id_seq" INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 START WITH 1 CACHE 1),
+	"version" integer NOT NULL,
+	"category" varchar(64) NOT NULL,
+	"model" "fund_scoring_categories_model" NOT NULL,
+	"benchmark_json" jsonb
+);
+--> statement-breakpoint
+CREATE TABLE "fund_scoring_factors" (
+	"id" integer PRIMARY KEY GENERATED BY DEFAULT AS IDENTITY (sequence name "fund_scoring_factors_id_seq" INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 START WITH 1 CACHE 1),
+	"version" integer NOT NULL,
+	"model" "fund_scoring_factors_model" NOT NULL,
+	"measure" varchar(32) NOT NULL,
+	"weight" integer NOT NULL,
+	"lower_is_better" boolean DEFAULT false NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE "fund_scoring_filters" (
+	"id" integer PRIMARY KEY GENERATED BY DEFAULT AS IDENTITY (sequence name "fund_scoring_filters_id_seq" INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 START WITH 1 CACHE 1),
+	"version" integer NOT NULL,
+	"model" "fund_scoring_filters_model" NOT NULL,
+	"measure" varchar(32) NOT NULL,
+	"min_value" numeric(12, 2) NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE "fund_scoring_indices" (
+	"id" integer PRIMARY KEY GENERATED BY DEFAULT AS IDENTITY (sequence name "fund_scoring_indices_id_seq" INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 START WITH 1 CACHE 1),
+	"version" integer NOT NULL,
+	"code" varchar(32) NOT NULL,
+	"stand_in_amfi_code" varchar(32) NOT NULL,
+	"stand_in_name" varchar(255) NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE "fund_scoring_versions" (
+	"id" integer PRIMARY KEY GENERATED BY DEFAULT AS IDENTITY (sequence name "fund_scoring_versions_id_seq" INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 START WITH 1 CACHE 1),
+	"version" integer NOT NULL,
+	"status" "fund_scoring_versions_status" DEFAULT 'DRAFT' NOT NULL,
+	"min_coverage" integer NOT NULL,
+	"shelf_size" integer NOT NULL,
+	"min_shelf_score" integer,
+	"cheapest_ter_pct" integer,
+	"shelf_valid_months" integer NOT NULL,
+	"facts_max_age_days" integer NOT NULL,
+	"risk_free_amfi_code" varchar(32) NOT NULL,
+	"note" varchar(255),
+	"approved_by" varchar(255),
+	"activated_at" timestamp with time zone,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL
+);
+--> statement-breakpoint
 CREATE TABLE "goal_plan_lines" (
 	"id" integer PRIMARY KEY GENERATED BY DEFAULT AS IDENTITY (sequence name "goal_plan_lines_id_seq" INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 START WITH 1 CACHE 1),
 	"goal_id" integer NOT NULL,
@@ -204,6 +311,30 @@ CREATE TABLE "investment_goals" (
 	"target_amount" numeric(14, 2),
 	"required_monthly_sip" numeric(12, 2),
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE "investor_exchange_profiles" (
+	"id" integer PRIMARY KEY GENERATED BY DEFAULT AS IDENTITY (sequence name "investor_exchange_profiles_id_seq" INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 START WITH 1 CACHE 1),
+	"investor_id" integer NOT NULL,
+	"occupation" "investor_exchange_profiles_occupation" NOT NULL,
+	"income_slab" "investor_exchange_profiles_income_slab" NOT NULL,
+	"source_of_wealth" "investor_exchange_profiles_source_of_wealth" NOT NULL,
+	"pep_status" "investor_exchange_profiles_pep_status" DEFAULT 'NO' NOT NULL,
+	"birth_place" varchar(40) NOT NULL,
+	"birth_country" varchar(2) DEFAULT 'IN' NOT NULL,
+	"tax_residency_country" varchar(2) DEFAULT 'IN' NOT NULL,
+	"address_line_1" varchar(40) NOT NULL,
+	"address_line_2" varchar(40),
+	"address_line_3" varchar(40),
+	"city" varchar(35) NOT NULL,
+	"state_code" varchar(2) NOT NULL,
+	"pincode" varchar(6) NOT NULL,
+	"country" varchar(2) DEFAULT 'IN' NOT NULL,
+	"ckyc_number" varchar(14),
+	"fatca_confirmed_at" timestamp with time zone NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "investor_exchange_profiles_investor_id_unique" UNIQUE("investor_id")
 );
 --> statement-breakpoint
 CREATE TABLE "investor_profiles" (
@@ -302,6 +433,8 @@ CREATE TABLE "nominees" (
 	"is_minor" boolean DEFAULT false NOT NULL,
 	"guardian_name" varchar(255),
 	"guardian_pan_masked" varchar(16),
+	"pan_encrypted" varchar(255),
+	"pan_masked" varchar(16),
 	"opt_out_signed" boolean DEFAULT false NOT NULL,
 	"removed_at" timestamp with time zone,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
@@ -333,6 +466,7 @@ CREATE TABLE "orders" (
 	"basket_id" integer,
 	"goal_id" integer,
 	"exchange_ref_id" varchar(64),
+	"auth_url" varchar(512),
 	"investor_id" integer NOT NULL,
 	"partner_id" integer,
 	"folio_id" integer,
@@ -484,15 +618,66 @@ CREATE TABLE "refresh_tokens" (
 	CONSTRAINT "refresh_tokens_token_hash_unique" UNIQUE("token_hash")
 );
 --> statement-breakpoint
+CREATE TABLE "risk_answer_options" (
+	"id" integer PRIMARY KEY GENERATED BY DEFAULT AS IDENTITY (sequence name "risk_answer_options_id_seq" INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 START WITH 1 CACHE 1),
+	"question_id" integer NOT NULL,
+	"number" integer NOT NULL,
+	"points" integer NOT NULL,
+	"text_en" varchar(255) NOT NULL,
+	"text_hi" varchar(255),
+	"text_mr" varchar(255)
+);
+--> statement-breakpoint
+CREATE TABLE "risk_model_portfolios" (
+	"id" integer PRIMARY KEY GENERATED BY DEFAULT AS IDENTITY (sequence name "risk_model_portfolios_id_seq" INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 START WITH 1 CACHE 1),
+	"version" integer NOT NULL,
+	"tier" "risk_model_portfolios_tier" NOT NULL,
+	"from_years" integer NOT NULL,
+	"to_years" integer,
+	"portfolio" "risk_model_portfolios_portfolio" NOT NULL
+);
+--> statement-breakpoint
 CREATE TABLE "risk_profiles" (
 	"id" integer PRIMARY KEY GENERATED BY DEFAULT AS IDENTITY (sequence name "risk_profiles_id_seq" INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 START WITH 1 CACHE 1),
 	"investor_id" integer NOT NULL,
+	"capacity_score" integer NOT NULL,
+	"tolerance_score" integer NOT NULL,
 	"score" integer NOT NULL,
 	"tier" "risk_profiles_tier" NOT NULL,
 	"responses_json" jsonb NOT NULL,
 	"version" integer DEFAULT 1 NOT NULL,
 	"expires_at" timestamp with time zone NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE "risk_questionnaires" (
+	"id" integer PRIMARY KEY GENERATED BY DEFAULT AS IDENTITY (sequence name "risk_questionnaires_id_seq" INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 START WITH 1 CACHE 1),
+	"version" integer NOT NULL,
+	"status" "risk_questionnaires_status" DEFAULT 'DRAFT' NOT NULL,
+	"valid_months" integer NOT NULL,
+	"note" varchar(255),
+	"approved_by" varchar(255),
+	"activated_at" timestamp with time zone,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE "risk_questions" (
+	"id" integer PRIMARY KEY GENERATED BY DEFAULT AS IDENTITY (sequence name "risk_questions_id_seq" INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 START WITH 1 CACHE 1),
+	"version" integer NOT NULL,
+	"code" varchar(32) NOT NULL,
+	"section" "risk_questions_section" NOT NULL,
+	"position" integer NOT NULL,
+	"text_en" varchar(500) NOT NULL,
+	"text_hi" varchar(500),
+	"text_mr" varchar(500)
+);
+--> statement-breakpoint
+CREATE TABLE "risk_tier_bands" (
+	"id" integer PRIMARY KEY GENERATED BY DEFAULT AS IDENTITY (sequence name "risk_tier_bands_id_seq" INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 START WITH 1 CACHE 1),
+	"version" integer NOT NULL,
+	"tier" "risk_tier_bands_tier" NOT NULL,
+	"min_score" integer NOT NULL,
+	"max_score" integer NOT NULL
 );
 --> statement-breakpoint
 CREATE TABLE "scheme_commission_rates" (
@@ -550,6 +735,17 @@ CREATE TABLE "schemes" (
 	"exit_load_json" jsonb,
 	"active" boolean DEFAULT true NOT NULL,
 	CONSTRAINT "schemes_amfi_code_unique" UNIQUE("amfi_code")
+);
+--> statement-breakpoint
+CREATE TABLE "shelf_reviews" (
+	"id" integer PRIMARY KEY GENERATED BY DEFAULT AS IDENTITY (sequence name "shelf_reviews_id_seq" INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 START WITH 1 CACHE 1),
+	"source_name" varchar(255) NOT NULL,
+	"status" "shelf_reviews_status" DEFAULT 'DRAFT' NOT NULL,
+	"approved_by" varchar(255),
+	"approved_at" timestamp with time zone,
+	"valid_to" date,
+	"rules_version" integer,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
 CREATE TABLE "sip_instalments" (
@@ -664,12 +860,20 @@ CREATE TABLE "watchlist_items" (
 --> statement-breakpoint
 CREATE UNIQUE INDEX "bank_accounts_investor_hash_uq" ON "bank_accounts" USING btree ("investor_id","account_hash");--> statement-breakpoint
 CREATE UNIQUE INDEX "benchmark_index_values_uq" ON "benchmark_index_values" USING btree ("benchmark_code","value_on");--> statement-breakpoint
+CREATE INDEX "bse_requests_reference_idx" ON "bse_requests" USING btree ("reference");--> statement-breakpoint
+CREATE INDEX "bse_requests_status_idx" ON "bse_requests" USING btree ("status");--> statement-breakpoint
 CREATE INDEX "callback_requests_status_idx" ON "callback_requests" USING btree ("status");--> statement-breakpoint
 CREATE UNIQUE INDEX "content_items_uq" ON "content_items" USING btree ("item_type","slug","language","version");--> statement-breakpoint
 CREATE UNIQUE INDEX "family_group_members_uq" ON "family_group_members" USING btree ("family_group_id","investor_id");--> statement-breakpoint
 CREATE INDEX "family_group_members_investor_idx" ON "family_group_members" USING btree ("investor_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "folios_amc_number_uq" ON "folios" USING btree ("amc_id","folio_number");--> statement-breakpoint
 CREATE INDEX "folios_investor_idx" ON "folios" USING btree ("investor_id");--> statement-breakpoint
+CREATE INDEX "fund_scores_review_idx" ON "fund_scores" USING btree ("review_id");--> statement-breakpoint
+CREATE UNIQUE INDEX "fund_scoring_categories_category_idx" ON "fund_scoring_categories" USING btree ("version","category");--> statement-breakpoint
+CREATE UNIQUE INDEX "fund_scoring_factors_measure_idx" ON "fund_scoring_factors" USING btree ("version","model","measure");--> statement-breakpoint
+CREATE UNIQUE INDEX "fund_scoring_filters_measure_idx" ON "fund_scoring_filters" USING btree ("version","model","measure");--> statement-breakpoint
+CREATE UNIQUE INDEX "fund_scoring_indices_code_idx" ON "fund_scoring_indices" USING btree ("version","code");--> statement-breakpoint
+CREATE UNIQUE INDEX "fund_scoring_versions_version_idx" ON "fund_scoring_versions" USING btree ("version");--> statement-breakpoint
 CREATE INDEX "goal_plan_lines_goal_idx" ON "goal_plan_lines" USING btree ("goal_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "holdings_folio_scheme_uq" ON "holdings" USING btree ("folio_id","scheme_id");--> statement-breakpoint
 CREATE INDEX "holdings_investor_idx" ON "holdings" USING btree ("investor_id");--> statement-breakpoint
@@ -691,6 +895,12 @@ CREATE INDEX "rate_limits_expiry_idx" ON "rate_limits" USING btree ("expires_at"
 CREATE INDEX "recurring_plans_investor_idx" ON "recurring_plans" USING btree ("investor_id");--> statement-breakpoint
 CREATE INDEX "recurring_plans_due_idx" ON "recurring_plans" USING btree ("status","next_run_date");--> statement-breakpoint
 CREATE INDEX "refresh_tokens_session_idx" ON "refresh_tokens" USING btree ("session_id");--> statement-breakpoint
+CREATE UNIQUE INDEX "risk_answer_options_number_idx" ON "risk_answer_options" USING btree ("question_id","number");--> statement-breakpoint
+CREATE UNIQUE INDEX "risk_model_portfolios_band_idx" ON "risk_model_portfolios" USING btree ("version","tier","from_years");--> statement-breakpoint
+CREATE INDEX "risk_profiles_investor_idx" ON "risk_profiles" USING btree ("investor_id");--> statement-breakpoint
+CREATE UNIQUE INDEX "risk_questionnaires_version_idx" ON "risk_questionnaires" USING btree ("version");--> statement-breakpoint
+CREATE UNIQUE INDEX "risk_questions_code_idx" ON "risk_questions" USING btree ("version","code");--> statement-breakpoint
+CREATE UNIQUE INDEX "risk_tier_bands_tier_idx" ON "risk_tier_bands" USING btree ("version","tier");--> statement-breakpoint
 CREATE INDEX "scheme_commission_rates_scheme_idx" ON "scheme_commission_rates" USING btree ("scheme_id");--> statement-breakpoint
 CREATE INDEX "scheme_recommendations_scheme_idx" ON "scheme_recommendations" USING btree ("scheme_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "sip_instalments_plan_due_uq" ON "sip_instalments" USING btree ("plan_id","due_on");--> statement-breakpoint

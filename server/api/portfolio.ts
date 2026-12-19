@@ -88,7 +88,7 @@ async function summary(deps: Deps, req: Request) {
     ...totals(held),
     xirr: rateOf(held),
     monthlySip: sips.reduce((n, p) => n + instalmentAmount(p, istDate(p.nextRunDate)), 0),
-    members: (await visibleMembers(deps, id)).map((m) => ({ memberId: String(m.investorId), name: m.name, relationship: m.relationship })),
+    members: (await visibleMembers(deps, id)).map((m) => ({ memberId: String(m.investorId), name: m.name, relationship: m.relationship, self: m.self })),
     asOf: held.length ? held.map((h) => h.navDate).sort().at(-1)! : null,
   };
 }

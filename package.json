@@ -6,6 +6,11 @@
   "main": "server/_core/index.ts",
   "scripts": {
     "dev": "cross-env PORT=3000 NODE_ENV=development EXPO_WEB_PREVIEW_URL=http://localhost:8081 tsx watch server/_core/index.ts",
+    "dev:mock": "cross-env PORT=3000 NODE_ENV=development EXPO_WEB_PREVIEW_URL=http://localhost:8081 tsx server/mock/start.ts",
+    "mock:reset": "cross-env NODE_ENV=development tsx server/mock/start.ts --reset",
+    "bse:readiness": "tsx scripts/bse-readiness.ts",
+    "shelf": "cross-env NODE_ENV=development tsx server/shelf.ts",
+    "risk": "cross-env NODE_ENV=development tsx server/risk.ts",
     "test": "vitest run",
     "test:pg": "cross-env TEST_DATABASE_URL=postgres://surgam:surgam@localhost:5432/surgam_test vitest run --no-file-parallelism",
     "build": "esbuild index=server/_core/index.ts migrate=server/migrate.ts --platform=node --packages=external --bundle --format=esm --outdir=dist",

@@ -25,21 +25,34 @@ export type Harness = {
   close(): Promise<void>;
 };
 
-/** Empties the test database, then builds it from the migrations, as a deployment would. */
-async function prepareDatabase(url: string) {
-  if (url.startsWith("pglite:")) return;
-  const name = new URL(url).pathname.slice(1);
+/**
+ * A clean database for one harness, built from the migrations as a deployment would. On a real server
+ * each harness gets a database of its own, named after TEST_DATABASE_URL's, so two harnesses open at
+ * once (as in mockData.test.ts) never clear each other's rows. It is dropped again on close.
+ */
+async function prepareDatabase(url: string): Promise<{ url: string; drop: () => Promise<void> }> {
+  if (url.startsWith("pglite:")) return { url, drop: async () => {} };
+  const base = new URL(url);
+  const name = base.pathname.slice(1);
   if (!/test/i.test(name) || !/^\w+$/.test(name)) throw new Error("TEST_DATABASE_URL must name a database containing 'test': its tables are dropped");
-  const { db, close } = openDb(url);
-  await db.execute(sql`drop schema if exists public cascade`);
-  await db.execute(sql`drop schema if exists drizzle cascade`);
-  await db.execute(sql`create schema public`);
-  await close();
+  const own = `${name}_${crypto.randomBytes(4).toString("hex")}`;
+  const admin = async (statement: string) => {
+    const { db, close } = openDb(url);
+    try {
+      await db.execute(sql.raw(statement));
+    } finally {
+      await close();
+    }
+  };
+  await admin(`create database "${own}"`);
+  const target = new URL(url);
+  target.pathname = `/${own}`;
+  return { url: target.toString(), drop: () => admin(`drop database if exists "${own}" with (force)`) };
 }
 
 export async function startApi(now = "2026-12-12T06:00:00Z"): Promise<Harness> {
-  const url = process.env.TEST_DATABASE_URL ?? "pglite:memory";
-  await prepareDatabase(url);
+  const prepared = await prepareDatabase(process.env.TEST_DATABASE_URL ?? "pglite:memory");
+  const url = prepared.url;
   const config = loadConfig({
     NODE_ENV: "test",
     DATABASE_URL: url,
@@ -84,6 +97,7 @@ export async function startApi(now = "2026-12-12T06:00:00Z"): Promise<Harness> {
     async close() {
       await new Promise<void>((r) => server.close(() => r()));
       await close();
+      await prepared.drop();
     },
   };
 }

@@ -71,6 +71,13 @@
       "when": 1797671666898,
       "tag": "0009_risk_questionnaire",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "5",
+      "when": 1797676634691,
+      "tag": "0010_fund_scoring_rules",
+      "breakpoints": true
     }
   ]
 }

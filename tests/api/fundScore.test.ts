@@ -2,8 +2,11 @@ import fs from "node:fs";
 import type { AddressInfo } from "node:net";
 import express from "express";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { fundScores, shelfReviews } from "../../drizzle/schema";
-import { byCategory, categoryKey, concerns, coverage, FACTORS, modelFor, parseSheet, scoreFunds, splitFailures, type Fund } from "../../server/api/fundScore";
+import { and, eq } from "drizzle-orm";
+import { fundScores, fundScoringFactors, fundScoringVersions, shelfReviews } from "../../drizzle/schema";
+import { byCategory, categoryKey, categoryRule, concerns, coverage, parseSheet, scoreFunds, splitFailures, type Fund, type ScoringRules } from "../../server/api/fundScore";
+import { activateScoringRules, activeScoringRules, copyScoringRules, deleteScoringDraft, scoringProblems } from "../../server/api/scoringRules";
+import { FIRST_SCORING_VERSION } from "../../server/api/scoringRulesV1";
 import { createApiRouter } from "../../server/api";
 import { approvedShelf, approveShelf, draftShelf } from "../../server/api/shelf";
 import { SCHEMES } from "./fakeFunds";
@@ -11,6 +14,7 @@ import { signUp, startApi, type Harness } from "./harness";
 
 vi.mock("../../server/mf/amfi", async () => (await import("./fakeFunds")).amfi);
 
+const V1: ScoringRules = { ...FIRST_SCORING_VERSION, status: "ACTIVE" };
 const sample = () => parseSheet(fs.readFileSync("tests/api/fund-sheet.tsv", "utf8"));
 const fund = (over: Partial<Fund> = {}): Fund => ({
   name: "A",
@@ -33,7 +37,7 @@ const fund = (over: Partial<Fund> = {}): Fund => ({
 
 describe("scoring", () => {
   it("gives the same score, filter result and rank as the fund sheet", () => {
-    expect(scoreFunds(sample()).map((f) => [f.name.replace("Sample ", "").replace(" Fund", ""), f.score!.toFixed(1), !f.failures.length, f.rank, f.onShelf])).toEqual([
+    expect(scoreFunds(V1, sample()).map((f) => [f.name.replace("Sample ", "").replace(" Fund", ""), f.score!.toFixed(1), !f.failures.length, f.rank, f.onShelf])).toEqual([
       ["Large Cap A", "88.3", true, 1, true],
       ["Large Cap B", "33.3", false, null, false],
       ["Large Cap C", "71.7", false, null, false],
@@ -49,46 +53,53 @@ describe("scoring", () => {
   });
 
   it("says why a fund fails, and what the reviewer should look at", () => {
-    const scored = scoreFunds(sample());
+    const scored = scoreFunds(V1, sample());
     expect(scored[2].failures).toEqual(["manager tenure under 2 years"]);
     expect(scored[3].failures).toEqual(["track record under 5 years", "TER not in the cheapest 60%"]);
-    const notes = concerns(scored).join("\n");
+    const notes = concerns(V1, scored).join("\n");
     expect(notes).toContain("Sample Flexi Cap Fund D: on the shelf with a score of only 20.0.");
     expect(notes).toContain("Large Cap: 1 fund on the shelf");
     expect(notes).toContain("Sample Mid Cap Fund A: style drift was not checked.");
   });
 
-  it("uses weights that add up to 100", () => {
-    for (const factors of Object.values(FACTORS)) expect(Object.values(factors).reduce((n, f) => n + f.weight, 0)).toBe(100);
+  it("starts from rules that pass their own check", () => {
+    expect(scoringProblems(V1)).toEqual([]);
+  });
+
+  it("keeps a fund under the minimum score off the shelf, when the rules set one", () => {
+    const scored = scoreFunds({ ...V1, minShelfScore: 60 }, sample());
+    const flexiD = scored.find((f) => f.name === "Sample Flexi Cap Fund D")!;
+    expect(flexiD).toMatchObject({ onShelf: false, rank: null, failures: ["score under 60"] });
+    expect(concerns({ ...V1, minShelfScore: 60 }, scored).join("\n")).not.toContain("score of only");
   });
 
   it("fails style drift and missing numbers instead of guessing", () => {
-    const [a, b, c] = scoreFunds([fund(), fund({ name: "B", styleDrift: true }), fund({ name: "C", sortino: null, aum: null })]);
+    const [a, b, c] = scoreFunds(V1, [fund(), fund({ name: "B", styleDrift: true }), fund({ name: "C", sortino: null, aum: null })]);
     expect(a.failures).toEqual([]);
     expect(b.failures).toEqual(["style drift"]);
     // A provisional score over the other 85% of the weight, but never a place on the shelf.
     expect(c).toMatchObject({ rank: null, onShelf: false, failures: ["AUM missing", "Sortino missing"] });
-    expect(coverage(c.model, c.percentiles)).toBe(85);
+    expect(coverage(V1, c.model, c.percentiles)).toBe(85);
     expect(c.score).toBeCloseTo((20 * 100 + 10 * 100 + 5 * 100) / 85);
-    const little = scoreFunds([fund({ consistency: null, downsideCapture: null, sortino: null })])[0];
+    const little = scoreFunds(V1, [fund({ consistency: null, downsideCapture: null, sortino: null })])[0];
     expect(little).toMatchObject({ score: null, onShelf: false });
   });
 
   it("says once which numbers no fund has, and lists failed funds last", () => {
-    const scored = scoreFunds([fund({ managerTenure: null, trackRecord: 1, consistency: 90 }), fund({ name: "B", managerTenure: null }), fund({ name: "C", category: "Mid Cap", managerTenure: null })]);
-    expect(concerns(scored)).toEqual(["No data for manager tenure, so no fund can go on the shelf yet: Large Cap, Mid Cap."]);
+    const scored = scoreFunds(V1, [fund({ managerTenure: null, trackRecord: 1, consistency: 90 }), fund({ name: "B", managerTenure: null }), fund({ name: "C", category: "Mid Cap", managerTenure: null })]);
+    expect(concerns(V1, scored)).toEqual(["No data for manager tenure, so no fund can go on the shelf yet: Large Cap, Mid Cap."]);
     expect(byCategory(scored)[0].funds.map((f) => f.name)).toEqual(["B", "A"]);
     expect(splitFailures(scored[0].failures)).toEqual({ failures: ["track record under 5 years"], missing: ["manager tenure"] });
   });
 
   it("puts at most three funds of a category on the shelf", () => {
     const many = [1, 2, 3, 4, 5].map((n) => fund({ name: `F${n}`, consistency: 50 + n }));
-    expect(scoreFunds(many).filter((f) => f.onShelf).map((f) => [f.name, f.rank])).toEqual([["F3", 3], ["F4", 2], ["F5", 1]]);
+    expect(scoreFunds(V1, many).filter((f) => f.onShelf).map((f) => [f.name, f.rank])).toEqual([["F3", 3], ["F4", 2], ["F5", 1]]);
   });
 
   it("scores debt funds on their own factors, with a 3-year track record", () => {
     const debt = (name: string, over: Partial<Fund>) => fund({ name, category: "Corporate Bond", trackRecord: 4, downsideCapture: null, sortino: null, infoRatio: null, creditQuality: 90, durationGap: 0, ...over });
-    const [a, b, c] = scoreFunds([
+    const [a, b, c] = scoreFunds(V1, [
       debt("A", { creditQuality: 100, ter: 0.5, top10Weight: 40 }),
       debt("B", { ter: 0.6 }),
       debt("C", { creditQuality: 70, ter: 0.9, durationGap: 1.5, consistency: 70, top10Weight: 30, trackRecord: 2 }),
@@ -101,13 +112,41 @@ describe("scoring", () => {
     expect(c.failures).toEqual(["track record under 3 years", "TER not in the cheapest 60%"]);
   });
 
-  it("knows equity and debt categories, and refuses the rest", () => {
-    const names = ["Large & Mid Cap Fund", "ELSS", "Sectoral/ Thematic", "Liquid Fund", "Banking and PSU Fund", "Dynamic Bond", "Ultra Short Term Fund", "Floating Interest Rates Fund", "Aggressive Hybrid Fund", "Equity Savings", "Index Funds"];
-    expect(names.map(modelFor)).toEqual(["EQUITY", "EQUITY", "EQUITY", "DEBT", "DEBT", "DEBT", "DEBT", "DEBT", null, null, null]);
-    expect(() => scoreFunds([fund({ category: "Aggressive Hybrid" })])).toThrow("no scoring factors");
+  it("scores only the categories in the rules, under any of their AMFI names", () => {
+    const names = ["Large & Mid Cap Fund", "ELSS", "Sectoral/ Thematic", "Liquid Fund", "Banking and PSU Fund", "Dynamic Bond", "Ultra Short Term Fund", "Floater Fund", "Aggressive Hybrid Fund", "Equity Savings", "Index Funds"];
+    expect(names.map((n) => categoryRule(V1, n)?.model ?? null)).toEqual(["EQUITY", "EQUITY", null, "DEBT", "DEBT", "DEBT", "DEBT", "DEBT", null, null, null]);
+    expect(() => scoreFunds(V1, [fund({ category: "Aggressive Hybrid" })])).toThrow("not scored under fund scoring rules version 1");
     for (const [old, renamed] of [["Short Duration Fund", "Short Term Fund"], ["Dynamic Bond", "Dynamic Term Fund"], ["Banking and PSU Fund", "Banking and PSU Debt Fund"]]) expect(categoryKey(old)).toBe(categoryKey(renamed));
     // Old and new AMFI names of one category are compared together.
-    expect(scoreFunds([fund({ category: "ELSS" }), fund({ name: "B", category: "ELSS- Tax Saver Fund", consistency: 70 })]).map((f) => f.rank)).toEqual([2, 1]);
+    expect(scoreFunds(V1, [fund({ category: "ELSS" }), fund({ name: "B", category: "ELSS- Tax Saver Fund", consistency: 70 })]).map((f) => f.rank)).toEqual([2, 1]);
+  });
+});
+
+describe("checking scoring rules before they are used", () => {
+  const edit = (change: (r: ScoringRules) => void) => {
+    const r: ScoringRules = structuredClone(V1);
+    change(r);
+    return scoringProblems(r);
+  };
+
+  it("finds weights that do not add up, and unknown measures", () => {
+    expect(edit((r) => (r.factors[0].weight = 30))).toEqual(["The EQUITY weights add up to 105; they must add up to 100."]);
+    expect(edit((r) => (r.factors[1].measure = "alpha" as never))).toEqual([expect.stringMatching(/EQUITY factor "alpha" is not a known measure/)]);
+  });
+
+  it("finds broken benchmarks and categories listed twice", () => {
+    expect(edit((r) => (r.categories[0].benchmark = { NIFTY_50_TRI: 1 }))).toEqual(["Large Cap Fund: the benchmark uses NIFTY_50_TRI, which is not in fund_scoring_indices."]);
+    expect(edit((r) => (r.categories[1].benchmark = { NIFTY_100_TRI: 0.5, NIFTY_MIDCAP_150_TRI: 0.4 }))).toEqual(["Large & Mid Cap Fund: the benchmark shares add up to 0.9; they must add up to 1."]);
+    expect(edit((r) => (r.categories.at(-1)!.benchmark = { NIFTY_100_TRI: 1 }))).toEqual([expect.stringMatching(/debt categories have no benchmark/)]);
+    expect(edit((r) => r.categories.push({ category: "Floater Fund", model: "DEBT", benchmark: null }))).toEqual([expect.stringMatching(/"Floater Fund" and "Floating Interest Rates Fund" are the same category/)]);
+  });
+
+  it("finds settings out of range", () => {
+    expect(edit((r) => Object.assign(r, { shelfSize: 0, minShelfScore: 101, shelfValidMonths: 13 }))).toEqual([
+      "shelf_size must be a whole number from 1 to 10.",
+      "min_shelf_score must be a whole number from 0 to 100, or empty.",
+      "shelf_valid_months must be a whole number from 1 to 12.",
+    ]);
   });
 });
 
@@ -161,7 +200,7 @@ describe("the shelf", () => {
     await draftShelf(h.deps, sample(), "sample.tsv");
     const { review } = (await h.call("GET", "/fund-review", { token })).body.data;
     expect(review).toMatchObject({ sourceName: "sample.tsv", status: "DRAFT", approvedBy: null, scoredAt: "2026-12-12T06:00:00.000Z" });
-    expect(review.concerns).toEqual(concerns(scoreFunds(sample())));
+    expect(review.concerns).toEqual(concerns(V1, scoreFunds(V1, sample())));
     expect(review.categories.map((c: any) => c.category)).toEqual(["Large Cap", "Flexi Cap", "Mid Cap"]);
     expect(review.categories[1].funds.map((f: any) => [f.name.at(-1), f.score, f.rank])).toEqual([["A", 91.67, 1], ["D", 20, 2], ["C", 58.33, null], ["B", 30, null]]);
     expect(review.categories[0].funds[0].factors[0]).toEqual({ name: "rolling consistency", weight: 25, value: 72, percentile: 100 });
@@ -176,6 +215,42 @@ describe("the shelf", () => {
     await new Promise((r) => server.close(r));
   });
 
+  it("scores new drafts under new rules, and signs off only drafts scored under the rules in use", async () => {
+    const db = h.deps.db;
+    const before = await draftShelf(h.deps, [alpha(), fund({ name: "Beta Large Cap", consistency: 50 })], "before.csv");
+    expect(before.scored.filter((f) => f.onShelf)).toHaveLength(2);
+
+    const v2 = await copyScoringRules(db);
+    expect(v2).toBe(2);
+    // The advisory team edits the draft: one fund a category, a 6-month shelf, a different weighting.
+    await db.update(fundScoringVersions).set({ shelfSize: 1, shelfValidMonths: 6 }).where(eq(fundScoringVersions.version, 2));
+    await db.update(fundScoringFactors).set({ weight: 30 }).where(and(eq(fundScoringFactors.version, 2), eq(fundScoringFactors.model, "EQUITY"), eq(fundScoringFactors.measure, "consistency")));
+    await expect(activateScoringRules(db, 2, "Asha Rao", h.deps.now())).rejects.toThrow("weights add up to 105");
+    await db.update(fundScoringFactors).set({ weight: 15 }).where(and(eq(fundScoringFactors.version, 2), eq(fundScoringFactors.model, "EQUITY"), eq(fundScoringFactors.measure, "downsideCapture")));
+    await expect(activateScoringRules(db, 2, "Asha", h.deps.now())).rejects.toThrow("full name");
+    await activateScoringRules(db, 2, "Asha Rao", h.deps.now());
+    await expect(activateScoringRules(db, 1, "Asha Rao", h.deps.now())).rejects.toThrow("only a draft");
+    await expect(deleteScoringDraft(db, 1)).rejects.toThrow("kept");
+    expect((await activeScoringRules(db)).version).toBe(2);
+
+    // A draft scored under the old rules can no longer be signed off.
+    await expect(approveShelf(h.deps, before.reviewId, "Test Lead")).rejects.toThrow("scored under rules version 1, but version 2 is in use");
+    const after = await draftShelf(h.deps, [alpha(), fund({ name: "Beta Large Cap", consistency: 50 })], "after.csv");
+    expect(after.scored.filter((f) => f.onShelf)).toHaveLength(1);
+    expect(await approveShelf(h.deps, after.reviewId, "Test Lead")).toEqual({ validTo: "2027-06-12", funds: 1 });
+    const [row] = await db.select().from(shelfReviews).where(eq(shelfReviews.id, after.reviewId));
+    expect(row.rulesVersion).toBe(2);
+
+    const { token } = await signUp(h);
+    const { review } = (await h.call("GET", "/fund-review", { token })).body.data;
+    expect(review.rulesVersion).toBe(2);
+    expect(review.categories[0].funds[0].factors[0]).toMatchObject({ name: "rolling consistency", weight: 30 });
+
+    // Back to the first rules for the other tests: a copy of version 1, activated.
+    const v3 = await copyScoringRules(db, 1);
+    await activateScoringRules(db, v3, "Asha Rao", h.deps.now());
+  });
+
   it("refuses funds without a code, unknown codes and codes of another category", async () => {
     const { reviewId } = await draftShelf(h.deps, sample(), "sample.tsv");
     await expect(approveShelf(h.deps, reviewId, "Test Lead")).rejects.toThrow("need an AMFI code");
@@ -184,7 +259,7 @@ describe("the shelf", () => {
     await expect(draftShelf(h.deps, [{ ...alpha(), amfiCode: "404" }], "x")).rejects.toThrow("no open Regular Growth fund");
     await expect(draftShelf(h.deps, [{ ...alpha(), amfiCode: "1003" }], "x")).rejects.toThrow("not Large Cap");
     SCHEMES.push({ ...SCHEMES[3], code: "1099", subCategory: "Sectoral Fund" });
-    await expect(draftShelf(h.deps, [{ ...alpha(), category: "Sectoral", amfiCode: "1099" }], "x")).rejects.toThrow("this is a debt fund");
+    await expect(draftShelf(h.deps, [{ ...alpha(), category: "Sectoral", amfiCode: "1099" }], "x")).rejects.toThrow("not scored");
     SCHEMES.pop();
     expect(await h.deps.db.select().from(shelfReviews)).toHaveLength(before);
   });

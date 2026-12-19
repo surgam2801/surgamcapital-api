@@ -749,8 +749,68 @@ export const shelfReviews = mysqlTable("shelf_reviews", {
   approvedBy: varchar("approved_by", { length: 255 }), // a name: staff have no sign-in yet
   approvedAt: timestamp("approved_at"),
   validTo: date("valid_to", { mode: "string" }),
+  rulesVersion: int("rules_version"), // the fund scoring rules it was scored under; empty means 1
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
+
+// The fund scoring rules, kept as data so the advisory team can change them without a release: the
+// settings, the score weights, the filters, the categories scored and their benchmarks, and the funds
+// that stand in for index values. Each change is a new version: copy the one in use, edit the draft,
+// check it, activate it. A version that has been in use is never edited, because drafts and shelves
+// scored under it are explained by it. npm run shelf -- rules help
+export const fundScoringVersions = mysqlTable("fund_scoring_versions", {
+  id: int("id").autoincrement().primaryKey(),
+  version: int("version").notNull(),
+  status: mysqlEnum("status", ["DRAFT", "ACTIVE", "RETIRED"]).default("DRAFT").notNull(),
+  minCoverage: int("min_coverage").notNull(), // % of the weight that needs real numbers before a score is given
+  shelfSize: int("shelf_size").notNull(), // funds per category on the shelf, at most
+  minShelfScore: int("min_shelf_score"), // a fund under it stays off the shelf; empty for no minimum
+  cheapestTerPct: int("cheapest_ter_pct"), // a fund's TER must be among the cheapest this % of its category; empty for no filter
+  shelfValidMonths: int("shelf_valid_months").notNull(), // how long a signed-off shelf lasts
+  factsMaxAgeDays: int("facts_max_age_days").notNull(), // older numbers from fund_facts are not used
+  riskFreeAmfiCode: varchar("risk_free_amfi_code", { length: 32 }).notNull(), // the fund whose returns stand for the risk-free rate
+  note: varchar("note", { length: 255 }), // what changed in this version
+  approvedBy: varchar("approved_by", { length: 255 }),
+  activatedAt: timestamp("activated_at"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (t) => [uniqueIndex("fund_scoring_versions_version_idx").on(t.version)]);
+
+/** What makes up a score. The weights of each model add up to 100. */
+export const fundScoringFactors = mysqlTable("fund_scoring_factors", {
+  id: int("id").autoincrement().primaryKey(),
+  version: int("version").notNull(),
+  model: mysqlEnum("model", ["EQUITY", "DEBT"]).notNull(),
+  measure: varchar("measure", { length: 32 }).notNull(), // such as sortino; see MEASURES in server/api/fundScore.ts
+  weight: int("weight").notNull(),
+  lowerIsBetter: boolean("lower_is_better").default(false).notNull(),
+}, (t) => [uniqueIndex("fund_scoring_factors_measure_idx").on(t.version, t.model, t.measure)]);
+
+/** Minimums a fund must meet to go on the shelf. A fund without the number fails too. */
+export const fundScoringFilters = mysqlTable("fund_scoring_filters", {
+  id: int("id").autoincrement().primaryKey(),
+  version: int("version").notNull(),
+  model: mysqlEnum("model", ["EQUITY", "DEBT"]).notNull(),
+  measure: varchar("measure", { length: 32 }).notNull(), // trackRecord in years, aum in crore, managerTenure in years
+  minValue: decimal("min_value", { precision: 12, scale: 2 }).notNull(),
+}, (t) => [uniqueIndex("fund_scoring_filters_measure_idx").on(t.version, t.model, t.measure)]);
+
+/** The SEBI categories that are scored. A category not listed (hybrid, index, sectoral) is not scored. */
+export const fundScoringCategories = mysqlTable("fund_scoring_categories", {
+  id: int("id").autoincrement().primaryKey(),
+  version: int("version").notNull(),
+  category: varchar("category", { length: 64 }).notNull(), // AMFI's name; old and new names of a category count as one
+  model: mysqlEnum("model", ["EQUITY", "DEBT"]).notNull(),
+  benchmarkJson: json("benchmark_json"), // equity: index code -> share, adding up to 1, such as {"NIFTY_100_TRI": 1}
+}, (t) => [uniqueIndex("fund_scoring_categories_category_idx").on(t.version, t.category)]);
+
+/** The index fund whose returns stand in for an index while benchmark_index_values has no values for it. */
+export const fundScoringIndices = mysqlTable("fund_scoring_indices", {
+  id: int("id").autoincrement().primaryKey(),
+  version: int("version").notNull(),
+  code: varchar("code", { length: 32 }).notNull(), // as in benchmark_index_values, such as NIFTY_100_TRI
+  standInAmfiCode: varchar("stand_in_amfi_code", { length: 32 }).notNull(), // a Direct plan that tracks the index
+  standInName: varchar("stand_in_name", { length: 255 }).notNull(),
+}, (t) => [uniqueIndex("fund_scoring_indices_code_idx").on(t.version, t.code)]);
 
 // Every fund in a review, also those that failed, so a decision can be explained later.
 export const fundScores = mysqlTable("fund_scores", {

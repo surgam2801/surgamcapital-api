@@ -5,9 +5,14 @@ import type { NavPoint, Scheme } from "../../shared/mf/types";
 import { blend, consistency, downsideCapture, infoRatio, monthBefore, monthEnds, monthlyReturns, sortino } from "../../server/api/navMeasures";
 import { parseSheet } from "../../server/api/fundScore";
 import { liveFunds, mainPlans } from "../../server/api/liveFunds";
+import { activateScoringRules, copyScoringRules } from "../../server/api/scoringRules";
+import { FIRST_SCORING_VERSION } from "../../server/api/scoringRulesV1";
 import { approvedShelf, approveShelf, draftShelf, importFacts, refreshLiveDraft } from "../../server/api/shelf";
 import { fundKey, fundSize, parseAum, parseTer, readXlsx } from "../../server/mf/amfiFacts";
+import { loadSampleFacts, removeSampleFacts, sampleFacts } from "../../server/mock/fundFacts";
 import { startApi, type Harness } from "./harness";
+
+const V1 = { ...FIRST_SCORING_VERSION, status: "ACTIVE" as const };
 
 // A small live market: what AMFI and the history service would answer.
 const live = vi.hoisted(() => ({ schemes: [] as Scheme[], navs: new Map<string, NavPoint[]>(), ters: new Map<string, { ter: number; date: string }>(), aum: [] as any[], terDown: false }));
@@ -135,7 +140,7 @@ describe("a live run", () => {
   });
 
   it("scores every fund of a category and says what it still has no data for", async () => {
-    const { funds, sourceName } = await liveFunds(h.deps);
+    const { funds, sourceName } = await liveFunds(h.deps, V1);
     expect(funds.map((f) => f.name)).toEqual(["Alpha", "Beta", "Gamma", "Delta", "Epsilon"].map((n) => `${n} Large Cap Fund`));
     expect(funds[0]).toMatchObject({ amfiCode: "1", ter: 1, aum: 1000, consistency: 100, managerTenure: null, top10Weight: null });
     expect(funds[0].infoRatio!).toBeGreaterThan(0);
@@ -151,10 +156,10 @@ describe("a live run", () => {
     await expect(importFacts(h.deps, sheet, "facts.csv", "2027-01-01")).rejects.toThrow("not in the future");
     await expect(importFacts(h.deps, [{ ...sheet[0], amfiCode: null }], "facts.csv", "2026-11-30")).rejects.toThrow("need an AMFI code: Alpha");
     expect(await importFacts(h.deps, sheet, "facts.csv", "2026-08-01")).toBe(5);
-    expect((await liveFunds(h.deps)).funds[0].managerTenure).toBeNull();
+    expect((await liveFunds(h.deps, V1)).funds[0].managerTenure).toBeNull();
 
     await importFacts(h.deps, sheet, "facts.csv", "2026-11-30");
-    const { funds, sourceName } = await liveFunds(h.deps);
+    const { funds, sourceName } = await liveFunds(h.deps, V1);
     expect(funds[0]).toMatchObject({ managerTenure: 6, top10Weight: 50, ter: 1 }); // TER stays the live one
     const { reviewId, scored } = await draftShelf(h.deps, funds, sourceName);
     expect(scored.filter((f) => f.onShelf).map((f) => f.name)).toEqual(["Alpha Large Cap Fund", "Beta Large Cap Fund", "Gamma Large Cap Fund"]);
@@ -166,7 +171,7 @@ describe("a live run", () => {
     const codes = ["NIFTY_100_TRI", "NIFTY_500_TRI", "NIFTY_MIDCAP_150_TRI", "NIFTY_SMALLCAP_250_TRI"];
     const index = navs(37, (i) => market(i) * 2);
     await h.deps.db.insert(benchmarkIndexValues).values(codes.flatMap((benchmarkCode) => index.map((p) => ({ benchmarkCode, valueOn: p.date, closeValue: p.nav.toFixed(4) }))));
-    const { funds, sourceName } = await liveFunds(h.deps);
+    const { funds, sourceName } = await liveFunds(h.deps, V1);
     expect(sourceName).not.toContain("in place of");
     expect(funds[2].downsideCapture!).toBeCloseTo(47, 0); // about half, as this index falls twice as much
     await h.deps.db.delete(benchmarkIndexValues);
@@ -192,6 +197,42 @@ describe("a live run", () => {
     await refreshLiveDraft(h.deps);
     await refreshLiveDraft(h.deps); // not again within a week
     expect(await count()).toBe(before + 1);
+    // ...unless new scoring rules have been put in use since.
+    await activateScoringRules(h.deps.db, await copyScoringRules(h.deps.db), "Asha Rao", h.deps.now());
+    await refreshLiveDraft(h.deps);
+    expect(await count()).toBe(before + 2);
     h.setNow(NOW);
+  });
+
+  it("can fill the facts with made-up numbers on a local database, and says so", async () => {
+    await expect(loadSampleFacts(h.deps, "mysql://db.example/api")).rejects.toThrow("local development database only");
+    expect(await loadSampleFacts(h.deps, "sqlite:test")).toBe(5);
+    const { funds, sourceName } = await liveFunds(h.deps, V1);
+    expect(sourceName).toContain("MADE-UP SAMPLE facts for 5 funds, not for real advice");
+    for (const f of funds) expect(f).toMatchObject({ managerTenure: expect.any(Number), top10Weight: expect.any(Number), creditQuality: null, durationGap: null });
+    const { scored } = await draftShelf(h.deps, funds, sourceName);
+    expect(scored.some((f) => f.onShelf)).toBe(true);
+
+    expect(await removeSampleFacts(h.deps, "sqlite:test")).toBe(5);
+    expect((await liveFunds(h.deps, V1)).sourceName).not.toContain("SAMPLE");
+  });
+});
+
+describe("made-up fund facts", () => {
+  const model = (c: string) => ({ "Large Cap Fund": "EQUITY", "Credit Risk Fund": "DEBT", "Gilt Fund": "DEBT" } as const)[c];
+  const funds = ["Large Cap Fund", "Credit Risk Fund", "Gilt Fund", "Sectoral/ Thematic"].flatMap((category) =>
+    Array.from({ length: 40 }, (_, i) => ({ name: `${category} ${i}`, category, amfiCode: String(100000 + i * 7 + category.length) })),
+  );
+
+  it("look like real funds of each category, and stay the same from run to run", () => {
+    const facts = sampleFacts(funds, model);
+    expect(facts).toEqual(sampleFacts(funds, model));
+    expect(facts).toHaveLength(120); // nothing for a category that is not scored
+    const of = (category: string) => facts.filter((f) => f.category === category);
+    for (const f of of("Large Cap Fund")) expect(f).toMatchObject({ creditQuality: null, durationGap: null });
+    for (const f of of("Credit Risk Fund")) expect(f.creditQuality!).toBeLessThanOrEqual(50);
+    for (const f of of("Gilt Fund")) expect(f.creditQuality).toBe(100);
+    const tenures = facts.map((f) => f.managerTenure!);
+    expect(tenures.some((t) => t < 2) && tenures.some((t) => t >= 2)).toBe(true);
   });
 });

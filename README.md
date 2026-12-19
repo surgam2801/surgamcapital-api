@@ -173,15 +173,40 @@ refused with `QUESTIONNAIRE_CHANGED`, and the app then loads the new questions.
 
 ## Fund scoring and the approved shelf
 
-Every fund is scored against the others in its category, from live data. The rules and weights are in
-`server/api/fundScore.ts`. A background job makes a new draft every week; only a person can sign one off.
+Every fund is scored against the others in its category, from live data. A background job makes a new
+draft every week, and at once when new scoring rules are put in use; only a person can sign one off.
 
 ```bash
 npm run shelf -- score                                # score from live data now (about 3 minutes)
 npm run shelf -- facts facts.csv --as-of 2026-11-30   # load the numbers that have no live source
-npm run shelf -- approve 3 --by "Full Name"           # sign off draft 3; lasts three months
+npm run shelf -- facts sample                         # or made-up ones, on the local database only (see below)
+npm run shelf -- facts remove-sample                  # take the made-up ones out again
+npm run shelf -- approve 3 --by "Full Name"           # sign off draft 3; lasts as long as the rules say (3 months)
 npm run shelf -- show                                 # the shelf in use
 npm run shelf -- score tests/api/fund-sheet.tsv       # score a sheet instead (this one is a sample)
+```
+
+### The scoring rules are data
+
+The settings (shelf size, minimum score, minimum coverage, TER filter, how long a signed-off shelf lasts,
+how old facts may be), the weights of each factor, the filter minimums, the categories that are scored with
+their benchmark mix, and the index funds that stand in for index values are kept in five tables:
+`fund_scoring_versions`, `fund_scoring_factors`, `fund_scoring_filters`, `fund_scoring_categories` and
+`fund_scoring_indices`. The method stays in `server/api/fundScore.ts`: percentiles within a category, a
+weighted score over the numbers we have, and filters a missing number cannot pass.
+
+Every change is a new version. Each draft records the version it was scored under, and only a draft scored
+under the version in use can be signed off. A new database gets version 1 (`server/api/scoringRulesV1.ts`)
+the first time it is needed.
+
+```bash
+npm run shelf -- rules list                           # every version, and which one is in use
+npm run shelf -- rules show                           # the version in use, in full
+npm run shelf -- rules copy                           # makes a draft copy, say version 2
+# edit version 2's rows in the five tables
+npm run shelf -- rules check 2                        # weights that do not add up to 100, broken benchmarks...
+npm run shelf -- rules activate 2 --by "Full Name"    # new drafts are scored under it
+npm run shelf -- rules delete 2                       # throws away a draft instead
 ```
 
 | Number | Source |
@@ -193,16 +218,21 @@ npm run shelf -- score tests/api/fund-sheet.tsv       # score a sheet instead (t
 | Manager tenure, top-10 weight, credit quality, duration gap, style drift | `fund_facts`. **No free source**: load a sheet, or connect a data provider to the table |
 
 - **Missing numbers** are never guessed. The fund gets a provisional score over the factors it has, if they
-  make up at least half of the weight, and cannot go on the shelf. Until `fund_facts` is filled, no fund
-  can. Facts older than 120 days count as missing.
+  make up the rules' minimum coverage (50% in version 1), and cannot go on the shelf. Until `fund_facts`
+  is filled, no fund can. Facts older than the rules allow (120 days in version 1) count as missing.
 - **A source that is down** stops the run. No draft is made from half the data, and the job tries again
   within the hour.
 - **The facts sheet** is a CSV, or tab-separated text copied from a spreadsheet. Columns: `Fund name`,
   `SEBI category`, `AMFI code` (the Regular Growth plan), `Mgr tenure` (years), `Top-10 weight` (%),
   `Style drift` (Yes or No), and for debt funds `Credit quality` (% AAA or sovereign) and `Duration gap`
   (years outside the range the category allows, 0 when inside). Other columns are ignored.
-- **Not scored:** hybrid, index and other funds, which have no factors, and from live data also sectoral and
-  thematic funds, which have no common benchmark.
+- **Made-up facts, for development:** until a real sheet or a data provider fills `fund_facts`,
+  `facts sample` gives every fund of the newest live draft made-up facts (`server/mock/fundFacts.ts`), so
+  the shelf can be tried from start to finish. It refuses any database but the local SQLite one. Every draft
+  scored with them says "MADE-UP SAMPLE facts" in its source, in the app too. A real sheet loaded later
+  replaces them fund by fund; `facts remove-sample` takes out the rest.
+- **Not scored:** any category not in `fund_scoring_categories`. Version 1 leaves out hybrid, index,
+  sectoral and thematic funds.
 - **Track record** starts in April 2006 at the earliest, and at the merger for a fund that got a new code.
 - **Recommendations** must use `approvedShelf()` in `server/api/shelf.ts`. It is empty when no approval is
   in force. Nothing calls it yet.

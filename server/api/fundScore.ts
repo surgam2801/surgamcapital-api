@@ -1,6 +1,8 @@
 // Scores funds against the others in their SEBI category and picks the approved-shelf candidates.
-// No database access here. The percentiles only mean something when the sheet holds every fund in a
-// category, not a shortlist.
+// No database access here: the rules (weights, filters, categories, shelf size...) are data, read by
+// scoringRules.ts and passed in. What stays here is the method: percentiles within a category, a
+// weighted score over the numbers we have, and a filter that a missing number cannot pass.
+// The percentiles only mean something when the sheet holds every fund in a category, not a shortlist.
 
 export type Model = "EQUITY" | "DEBT";
 
@@ -16,31 +18,33 @@ export type Fund = {
 } & Record<Measure, number | null>;
 
 type Percentiles = Partial<Record<Measure, number>>;
-type Factor = { weight: number; lowerIsBetter?: true };
-export const FACTORS: Record<Model, Partial<Record<Measure, Factor>>> = {
-  EQUITY: {
-    consistency: { weight: 25 },
-    downsideCapture: { weight: 20, lowerIsBetter: true },
-    sortino: { weight: 15 },
-    infoRatio: { weight: 15 },
-    ter: { weight: 10, lowerIsBetter: true },
-    managerTenure: { weight: 10 },
-    top10Weight: { weight: 5, lowerIsBetter: true },
-  },
-  DEBT: {
-    creditQuality: { weight: 30 },
-    durationGap: { weight: 20, lowerIsBetter: true }, // years outside the range the category allows; 0 is inside
-    consistency: { weight: 20 },
-    ter: { weight: 15, lowerIsBetter: true },
-    top10Weight: { weight: 15, lowerIsBetter: true },
-  },
+type Factor = { weight: number; lowerIsBetter: boolean };
+
+/** One version of the scoring rules, as stored in the fund_scoring_* tables. */
+export type ScoringRules = {
+  version: number;
+  status: "DRAFT" | "ACTIVE" | "RETIRED";
+  note: string | null;
+  minCoverage: number;
+  shelfSize: number;
+  minShelfScore: number | null;
+  cheapestTerPct: number | null;
+  shelfValidMonths: number;
+  factsMaxAgeDays: number;
+  riskFreeAmfiCode: string;
+  factors: { model: Model; measure: Measure; weight: number; lowerIsBetter: boolean }[];
+  filters: { model: Model; measure: Measure; minValue: number }[];
+  categories: { category: string; model: Model; benchmark: Record<string, number> | null }[];
+  indices: { code: string; standInAmfiCode: string; standInName: string }[];
 };
 
-// The plan gives the AUM minimum for equity only, as an example. Debt uses the same until decided.
-export const RULES = { trackRecord: { EQUITY: 5, DEBT: 3 }, aum: { EQUITY: 500, DEBT: 500 }, cheapestPct: 60, managerTenure: 2, shelfSize: 3 };
+export const factorsOf = (rules: ScoringRules, model: Model): [Measure, Factor][] =>
+  rules.factors.filter((f) => f.model === model).map((f) => [f.measure, { weight: f.weight, lowerIsBetter: f.lowerIsBetter }]);
 
-/** With less than this share of the weight a score would say too little, so none is given. */
-export const MIN_COVERAGE = 50;
+/** The rules' entry for a category, under any of its AMFI names; undefined when it is not scored. */
+export const categoryRule = (rules: ScoringRules, category: string) => rules.categories.find((c) => categoryKey(c.category) === categoryKey(category));
+
+const UNIT: Partial<Record<Measure, string>> = { trackRecord: "years", aum: "crore", managerTenure: "years" };
 
 export const LABEL: Record<Measure, string> = {
   trackRecord: "track record",
@@ -55,15 +59,6 @@ export const LABEL: Record<Measure, string> = {
   creditQuality: "credit quality",
   durationGap: "duration gap",
 };
-
-/** Null for categories the plan has no factors for, such as hybrid and index funds. */
-export function modelFor(category: string): Model | null {
-  const c = category.toLowerCase();
-  if (/hybrid|savings|arbitrage|allocation|advantage|index|etf|fof|fund of funds|gold|retirement|child/.test(c)) return null;
-  if (/\bcap\b|elss|focused|value|contra|dividend yield|sectoral|thematic/.test(c)) return "EQUITY";
-  if (/liquid|overnight|duration|\bterm\b|money market|bond|credit risk|banking|gilt|floater|floating/.test(c)) return "DEBT";
-  return null;
-}
 
 /**
  * "Large & Mid Cap Fund" and "large and mid cap" are the same, and so are "ELSS" and "ELSS- Tax Saver
@@ -88,13 +83,14 @@ export type Scored = Fund & {
   model: Model;
   percentiles: Percentiles; // 100 is always the best fund
   failures: string[]; // empty when the fund passes every filter
-  score: number | null; // over the factors we have; null under MIN_COVERAGE
+  score: number | null; // over the factors we have; null under the rules' minimum coverage
   rank: number | null; // among the funds that pass
   onShelf: boolean;
 };
 
 /** Share of the score's weight that rests on real numbers. Under 100 the score is provisional. */
-export const coverage = (model: Model, percentiles: Percentiles) => Object.entries(FACTORS[model]).reduce((sum, [key, { weight }]) => sum + (percentiles[key as Measure] === undefined ? 0 : weight), 0);
+export const coverage = (rules: ScoringRules, model: Model, percentiles: Percentiles) =>
+  factorsOf(rules, model).reduce((sum, [key, { weight }]) => sum + (percentiles[key] === undefined ? 0 : weight), 0);
 
 const MISSING = / missing$/;
 /** A fund's failures, split into filters it fails and numbers we do not have. */
@@ -103,8 +99,9 @@ export const splitFailures = (failures: string[]) => ({
   missing: failures.filter((f) => MISSING.test(f)).map((f) => f.replace(MISSING, "")),
 });
 
-function scoreCategory(funds: Fund[], model: Model): Scored[] {
-  const factors = Object.entries(FACTORS[model]) as [Measure, Factor][];
+function scoreCategory(rules: ScoringRules, funds: Fund[], model: Model): Scored[] {
+  const factors = factorsOf(rules, model);
+  const ters = funds.map((x) => x.ter).filter((v) => v !== null);
   const scored = funds.map((f): Scored => {
     const percentiles: Scored["percentiles"] = {};
     for (const [key, { lowerIsBetter }] of factors) {
@@ -114,38 +111,41 @@ function scoreCategory(funds: Fund[], model: Model): Scored[] {
       percentiles[key] = all.length === 1 ? 100 : lowerIsBetter ? 100 - pct(value, all) : pct(value, all);
     }
     const missing = factors.filter(([key]) => f[key] === null).map(([key]) => key);
-    const known = coverage(model, percentiles);
-    const score = known < MIN_COVERAGE ? null : factors.reduce((sum, [key, { weight }]) => sum + (weight / known) * (percentiles[key] ?? 0), 0);
+    const known = coverage(rules, model, percentiles);
+    const score = known < rules.minCoverage ? null : factors.reduce((sum, [key, { weight }]) => sum + (weight / known) * (percentiles[key] ?? 0), 0);
 
     const failures: string[] = [];
-    const atLeast = (key: "trackRecord" | "aum" | "managerTenure", least: number, unit: string) => {
-      const value = f[key];
-      if (value !== null && value < least) failures.push(`${LABEL[key]} under ${least} ${unit}`);
-    };
-    atLeast("trackRecord", RULES.trackRecord[model], "years");
-    atLeast("aum", RULES.aum[model], "crore");
-    atLeast("managerTenure", RULES.managerTenure, "years");
-    if (percentiles.ter !== undefined && percentiles.ter < 100 - RULES.cheapestPct) failures.push(`TER not in the cheapest ${RULES.cheapestPct}%`);
+    const filters = rules.filters.filter((x) => x.model === model);
+    for (const { measure, minValue } of filters) {
+      const value = f[measure];
+      if (value !== null && value < minValue) failures.push(`${LABEL[measure]} under ${minValue}${UNIT[measure] ? ` ${UNIT[measure]}` : ""}`);
+    }
+    const cheap = rules.cheapestTerPct;
+    if (cheap !== null && f.ter !== null) {
+      const terPercentile = ters.length === 1 ? 100 : 100 - pct(f.ter, ters);
+      if (terPercentile < 100 - cheap) failures.push(`TER not in the cheapest ${cheap}%`);
+    }
     if (f.styleDrift) failures.push("style drift");
+    if (rules.minShelfScore !== null && score !== null && score < rules.minShelfScore) failures.push(`score under ${rules.minShelfScore}`);
     // A value we do not have cannot pass a filter, and keeps the fund off the shelf.
-    const needed = new Set<Measure>(["trackRecord", "aum", "managerTenure", ...missing]);
+    const needed = new Set<Measure>([...filters.map((x) => x.measure), ...(cheap === null ? [] : (["ter"] as Measure[])), ...missing]);
     for (const key of needed) if (f[key] === null) failures.push(`${LABEL[key]} missing`);
     return { ...f, model, percentiles, failures, score, rank: null, onShelf: false };
   });
   scored
     .filter((f) => !f.failures.length)
     .sort((a, b) => b.score! - a.score! || a.name.localeCompare(b.name))
-    .forEach((f, i) => Object.assign(f, { rank: i + 1, onShelf: i < RULES.shelfSize }));
+    .forEach((f, i) => Object.assign(f, { rank: i + 1, onShelf: i < rules.shelfSize }));
   return scored;
 }
 
-export function scoreFunds(funds: Fund[]): Scored[] {
+export function scoreFunds(rules: ScoringRules, funds: Fund[]): Scored[] {
   const groups = new Map<string, Fund[]>();
   for (const f of funds) groups.set(categoryKey(f.category), [...(groups.get(categoryKey(f.category)) ?? []), f]);
   return [...groups.values()].flatMap((group) => {
-    const model = modelFor(group[0].category);
-    if (!model) throw new Error(`${group[0].category}: there are no scoring factors for this category, only for equity and debt.`);
-    return scoreCategory(group, model);
+    const rule = categoryRule(rules, group[0].category);
+    if (!rule) throw new Error(`${group[0].category}: this category is not scored under fund scoring rules version ${rules.version}.`);
+    return scoreCategory(rules, group, rule.model);
   });
 }
 
@@ -163,7 +163,7 @@ export function byCategory<T extends Result>(scored: T[]): { category: string; f
 }
 
 /** What the person signing off should look at. None of it keeps a fund off the shelf. */
-export function concerns(scored: Result[]): string[] {
+export function concerns(rules: ScoringRules, scored: Result[]): string[] {
   const out: string[] = [];
   const gaps = new Map<string, string[]>();
   for (const { category, funds: peers } of byCategory(scored)) {
@@ -175,9 +175,10 @@ export function concerns(scored: Result[]): string[] {
       continue;
     }
     if (peers.length < 5) out.push(`${category}: only ${peers.length} compared, so the percentiles say little.`);
-    if (shelf.length < 2) out.push(`${category}: ${shelf.length || "no"} fund${shelf.length === 1 ? "" : "s"} on the shelf; the plan asks for 2 to 3.`);
+    if (shelf.length < Math.min(2, rules.shelfSize)) out.push(`${category}: ${shelf.length || "no"} fund${shelf.length === 1 ? "" : "s"} on the shelf; the plan asks for 2 to ${rules.shelfSize}.`);
     for (const f of shelf) {
-      if (f.score! < 50) out.push(`${f.name}: on the shelf with a score of only ${f.score!.toFixed(1)}.`);
+      // With a minimum score set, a fund under it is never on the shelf.
+      if (rules.minShelfScore === null && f.score! < 50) out.push(`${f.name}: on the shelf with a score of only ${f.score!.toFixed(1)}.`);
       if (f.styleDrift === null) out.push(`${f.name}: style drift was not checked.`);
     }
   }

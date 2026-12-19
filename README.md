@@ -104,7 +104,7 @@ Replies are `{ success, message, data, timestamp }`, or `{ success: false, error
 | `/auth` | `auth.ts`, `otp.ts` | Register, sign in, verification codes, token refresh, password reset |
 | `/mutual-funds` | `funds.ts`, `fundData.ts` | Browse, search, compare, details, NAV history, returns |
 | `/investors/me/watchlist` | `funds.ts` | Saved funds |
-| `/investors/me/risk-profile` | `riskProfile.ts` | Risk questionnaire, the resulting profile, and the model portfolio for each goal |
+| `/investors/me/risk-profile` | `riskProfile.ts`, `riskRules.ts` | Risk questions (`/questions?lang=hi`), the resulting profile, and the model portfolio for each goal |
 | `/onboarding` | `kyc.ts` | KYC application, Aadhaar code, selfie, submission |
 | `/investors/me` | `investors.ts` | Profile, language and theme, bank accounts, mandates, nominees |
 | `/invest`, `/orders` | `orders.ts` | Order options, order code, lump sum, SIP, redemption, order status |
@@ -142,17 +142,71 @@ servers doing the same work.
 Fund returns are worked out from NAV history and kept in `scheme_returns`, 20 funds a minute at most.
 A new database takes about three hours to fill; until then a fund's returns are fetched when it is first viewed.
 
+## Client risk profile and its rules
+
+The questions, their answers and points, the tier bands, the model portfolio for each tier and years
+left to a goal, and how many months a profile lasts are data, in five tables: `risk_questionnaires`,
+`risk_questions`, `risk_answer_options`, `risk_tier_bands` and `risk_model_portfolios`. The app loads
+the questions from the API in the investor's language (English, Hindi or Marathi; English when a
+translation is missing), so the advisory team can change them without an app release.
+
+The method stays in `server/api/riskRules.ts`: each section's points are added up, and the lower of
+the two totals (capacity and tolerance) decides the tier.
+
+Every change is a new version, and a version that has been in use is never edited or removed:
+each saved profile is explained by the version it was answered under. A new database gets version 1
+(`server/api/riskQuestionnaireV1.ts`) the first time the questions are asked for. To change the rules:
+
+```bash
+npm run risk -- list                                   # every version, and which one is in use
+npm run risk -- show                                   # the version in use, with points, bands and portfolios
+npm run risk -- copy                                   # makes a draft copy, say version 2
+# edit version 2's rows in the five tables
+npm run risk -- check 2                                # gaps in the bands or portfolios, broken questions
+npm run risk -- activate 2 --by "Full Name"            # new profiles use it; the old version is retired
+npm run risk -- delete 2                               # throws away a draft instead
+```
+
+`check` refuses a version whose bands leave a possible total without a tier, or overlap, or whose
+model portfolios leave a gap in the years. Answers sent for a version that is no longer in use are
+refused with `QUESTIONNAIRE_CHANGED`, and the app then loads the new questions.
+
 ## Fund scoring and the approved shelf
 
-Every fund is scored against the others in its category, from live data. The rules and weights are in
-`server/api/fundScore.ts`. A background job makes a new draft every week; only a person can sign one off.
+Every fund is scored against the others in its category, from live data. A background job makes a new
+draft every week, and at once when new scoring rules are put in use; only a person can sign one off.
 
 ```bash
 npm run shelf -- score                                # score from live data now (about 3 minutes)
 npm run shelf -- facts facts.csv --as-of 2026-11-30   # load the numbers that have no live source
-npm run shelf -- approve 3 --by "Full Name"           # sign off draft 3; lasts three months
+npm run shelf -- facts sample                         # or made-up ones, on the local database only (see below)
+npm run shelf -- facts remove-sample                  # take the made-up ones out again
+npm run shelf -- approve 3 --by "Full Name"           # sign off draft 3; lasts as long as the rules say (3 months)
 npm run shelf -- show                                 # the shelf in use
 npm run shelf -- score tests/api/fund-sheet.tsv       # score a sheet instead (this one is a sample)
+```
+
+### The scoring rules are data
+
+The settings (shelf size, minimum score, minimum coverage, TER filter, how long a signed-off shelf lasts,
+how old facts may be), the weights of each factor, the filter minimums, the categories that are scored with
+their benchmark mix, and the index funds that stand in for index values are kept in five tables:
+`fund_scoring_versions`, `fund_scoring_factors`, `fund_scoring_filters`, `fund_scoring_categories` and
+`fund_scoring_indices`. The method stays in `server/api/fundScore.ts`: percentiles within a category, a
+weighted score over the numbers we have, and filters a missing number cannot pass.
+
+Every change is a new version. Each draft records the version it was scored under, and only a draft scored
+under the version in use can be signed off. A new database gets version 1 (`server/api/scoringRulesV1.ts`)
+the first time it is needed.
+
+```bash
+npm run shelf -- rules list                           # every version, and which one is in use
+npm run shelf -- rules show                           # the version in use, in full
+npm run shelf -- rules copy                           # makes a draft copy, say version 2
+# edit version 2's rows in the five tables
+npm run shelf -- rules check 2                        # weights that do not add up to 100, broken benchmarks...
+npm run shelf -- rules activate 2 --by "Full Name"    # new drafts are scored under it
+npm run shelf -- rules delete 2                       # throws away a draft instead
 ```
 
 | Number | Source |
@@ -164,16 +218,21 @@ npm run shelf -- score tests/api/fund-sheet.tsv       # score a sheet instead (t
 | Manager tenure, top-10 weight, credit quality, duration gap, style drift | `fund_facts`. **No free source**: load a sheet, or connect a data provider to the table |
 
 - **Missing numbers** are never guessed. The fund gets a provisional score over the factors it has, if they
-  make up at least half of the weight, and cannot go on the shelf. Until `fund_facts` is filled, no fund
-  can. Facts older than 120 days count as missing.
+  make up the rules' minimum coverage (50% in version 1), and cannot go on the shelf. Until `fund_facts`
+  is filled, no fund can. Facts older than the rules allow (120 days in version 1) count as missing.
 - **A source that is down** stops the run. No draft is made from half the data, and the job tries again
   within the hour.
 - **The facts sheet** is a CSV, or tab-separated text copied from a spreadsheet. Columns: `Fund name`,
   `SEBI category`, `AMFI code` (the Regular Growth plan), `Mgr tenure` (years), `Top-10 weight` (%),
   `Style drift` (Yes or No), and for debt funds `Credit quality` (% AAA or sovereign) and `Duration gap`
   (years outside the range the category allows, 0 when inside). Other columns are ignored.
-- **Not scored:** hybrid, index and other funds, which have no factors, and from live data also sectoral and
-  thematic funds, which have no common benchmark.
+- **Made-up facts, for development:** until a real sheet or a data provider fills `fund_facts`,
+  `facts sample` gives every fund of the newest live draft made-up facts (`server/mock/fundFacts.ts`), so
+  the shelf can be tried from start to finish. It refuses any database but the local SQLite one. Every draft
+  scored with them says "MADE-UP SAMPLE facts" in its source, in the app too. A real sheet loaded later
+  replaces them fund by fund; `facts remove-sample` takes out the rest.
+- **Not scored:** any category not in `fund_scoring_categories`. Version 1 leaves out hybrid, index,
+  sectoral and thematic funds.
 - **Track record** starts in April 2006 at the earliest, and at the merger for a fund that got a new code.
 - **Recommendations** must use `approvedShelf()` in `server/api/shelf.ts`. It is empty when no approval is
   in force. Nothing calls it yet.

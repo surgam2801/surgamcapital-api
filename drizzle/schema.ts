@@ -180,15 +180,71 @@ export const nominees = mysqlTable("nominees", {
 export const riskProfiles = mysqlTable("risk_profiles", {
   id: int("id").autoincrement().primaryKey(),
   investorId: int("investor_id").notNull(),
-  capacityScore: int("capacity_score").notNull(), // 6 to 24: the loss the finances can bear
-  toleranceScore: int("tolerance_score").notNull(), // 6 to 24: the loss the investor can stomach
+  capacityScore: int("capacity_score").notNull(), // the CAPACITY section total: the loss the finances can bear
+  toleranceScore: int("tolerance_score").notNull(), // the TOLERANCE section total: the loss the investor can stomach
   score: int("score").notNull(), // the lower of the two; decides the tier
   tier: mysqlEnum("tier", ["CONSERVATIVE", "MODERATE", "MODERATELY_AGGRESSIVE", "AGGRESSIVE"]).notNull(),
-  responsesJson: json("responses_json").notNull(), // the 12 answers, 1 to 4 each
-  version: int("version").default(1).notNull(), // of the questionnaire
+  responsesJson: json("responses_json").notNull(), // question code -> number of the chosen answer, from 1
+  version: int("version").default(1).notNull(), // of the questionnaire; its rules explain this profile
   expiresAt: timestamp("expires_at").notNull(), // 12-month expiry (ONB-08)
   createdAt: timestamp("created_at").defaultNow().notNull(),
 }, (t) => [index("risk_profiles_investor_idx").on(t.investorId)]); // every retake is kept; the newest counts
+
+// The risk questionnaire and its rules, kept as data so the advisory team can change them without a
+// release. Each change is a new version: copy the active one, edit the draft, check it, activate it.
+// A version that has been active is never edited, because saved profiles are explained by it.
+// npm run risk -- help
+export const riskQuestionnaires = mysqlTable("risk_questionnaires", {
+  id: int("id").autoincrement().primaryKey(),
+  version: int("version").notNull(),
+  status: mysqlEnum("status", ["DRAFT", "ACTIVE", "RETIRED"]).default("DRAFT").notNull(),
+  validMonths: int("valid_months").notNull(), // how long a profile lasts before it must be retaken
+  note: varchar("note", { length: 255 }), // what changed in this version
+  approvedBy: varchar("approved_by", { length: 255 }),
+  activatedAt: timestamp("activated_at"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (t) => [uniqueIndex("risk_questionnaires_version_idx").on(t.version)]);
+
+export const riskQuestions = mysqlTable("risk_questions", {
+  id: int("id").autoincrement().primaryKey(),
+  version: int("version").notNull(),
+  code: varchar("code", { length: 32 }).notNull(), // the API's name for it, such as age
+  // CAPACITY: the loss the finances can bear. TOLERANCE: the loss the investor can stomach.
+  section: mysqlEnum("section", ["CAPACITY", "TOLERANCE"]).notNull(),
+  position: int("position").notNull(), // order within the section
+  textEn: varchar("text_en", { length: 500 }).notNull(),
+  textHi: varchar("text_hi", { length: 500 }), // English is shown when a translation is missing
+  textMr: varchar("text_mr", { length: 500 }),
+}, (t) => [uniqueIndex("risk_questions_code_idx").on(t.version, t.code)]);
+
+export const riskAnswerOptions = mysqlTable("risk_answer_options", {
+  id: int("id").autoincrement().primaryKey(),
+  questionId: int("question_id").notNull(),
+  number: int("number").notNull(), // 1, 2, 3... in the order shown; the app sends this back
+  points: int("points").notNull(), // higher means the investor can take more risk
+  textEn: varchar("text_en", { length: 255 }).notNull(),
+  textHi: varchar("text_hi", { length: 255 }),
+  textMr: varchar("text_mr", { length: 255 }),
+}, (t) => [uniqueIndex("risk_answer_options_number_idx").on(t.questionId, t.number)]);
+
+/** Which tier a section total falls in. The bands must cover every possible total, without overlap. */
+export const riskTierBands = mysqlTable("risk_tier_bands", {
+  id: int("id").autoincrement().primaryKey(),
+  version: int("version").notNull(),
+  tier: mysqlEnum("tier", ["CONSERVATIVE", "MODERATE", "MODERATELY_AGGRESSIVE", "AGGRESSIVE"]).notNull(),
+  minScore: int("min_score").notNull(),
+  maxScore: int("max_score").notNull(), // inclusive
+}, (t) => [uniqueIndex("risk_tier_bands_tier_idx").on(t.version, t.tier)]);
+
+/** The model portfolio for a tier and the years left to a goal. Each tier's rows run from 0 years with no gap, the last open-ended. */
+export const riskModelPortfolios = mysqlTable("risk_model_portfolios", {
+  id: int("id").autoincrement().primaryKey(),
+  version: int("version").notNull(),
+  tier: mysqlEnum("tier", ["CONSERVATIVE", "MODERATE", "MODERATELY_AGGRESSIVE", "AGGRESSIVE"]).notNull(),
+  fromYears: int("from_years").notNull(),
+  toYears: int("to_years"), // exclusive; null for no upper limit
+  portfolio: mysqlEnum("portfolio", ["SHORT_TERM_GOAL", "RETIREE", "GROWTH_LITE", "GROWTH"]).notNull(),
+}, (t) => [uniqueIndex("risk_model_portfolios_band_idx").on(t.version, t.tier, t.fromYears)]);
 
 export const dpdpConsentStore = mysqlTable("dpdp_consent_store", {
   id: int("id").autoincrement().primaryKey(),
@@ -693,8 +749,68 @@ export const shelfReviews = mysqlTable("shelf_reviews", {
   approvedBy: varchar("approved_by", { length: 255 }), // a name: staff have no sign-in yet
   approvedAt: timestamp("approved_at"),
   validTo: date("valid_to", { mode: "string" }),
+  rulesVersion: int("rules_version"), // the fund scoring rules it was scored under; empty means 1
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
+
+// The fund scoring rules, kept as data so the advisory team can change them without a release: the
+// settings, the score weights, the filters, the categories scored and their benchmarks, and the funds
+// that stand in for index values. Each change is a new version: copy the one in use, edit the draft,
+// check it, activate it. A version that has been in use is never edited, because drafts and shelves
+// scored under it are explained by it. npm run shelf -- rules help
+export const fundScoringVersions = mysqlTable("fund_scoring_versions", {
+  id: int("id").autoincrement().primaryKey(),
+  version: int("version").notNull(),
+  status: mysqlEnum("status", ["DRAFT", "ACTIVE", "RETIRED"]).default("DRAFT").notNull(),
+  minCoverage: int("min_coverage").notNull(), // % of the weight that needs real numbers before a score is given
+  shelfSize: int("shelf_size").notNull(), // funds per category on the shelf, at most
+  minShelfScore: int("min_shelf_score"), // a fund under it stays off the shelf; empty for no minimum
+  cheapestTerPct: int("cheapest_ter_pct"), // a fund's TER must be among the cheapest this % of its category; empty for no filter
+  shelfValidMonths: int("shelf_valid_months").notNull(), // how long a signed-off shelf lasts
+  factsMaxAgeDays: int("facts_max_age_days").notNull(), // older numbers from fund_facts are not used
+  riskFreeAmfiCode: varchar("risk_free_amfi_code", { length: 32 }).notNull(), // the fund whose returns stand for the risk-free rate
+  note: varchar("note", { length: 255 }), // what changed in this version
+  approvedBy: varchar("approved_by", { length: 255 }),
+  activatedAt: timestamp("activated_at"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (t) => [uniqueIndex("fund_scoring_versions_version_idx").on(t.version)]);
+
+/** What makes up a score. The weights of each model add up to 100. */
+export const fundScoringFactors = mysqlTable("fund_scoring_factors", {
+  id: int("id").autoincrement().primaryKey(),
+  version: int("version").notNull(),
+  model: mysqlEnum("model", ["EQUITY", "DEBT"]).notNull(),
+  measure: varchar("measure", { length: 32 }).notNull(), // such as sortino; see MEASURES in server/api/fundScore.ts
+  weight: int("weight").notNull(),
+  lowerIsBetter: boolean("lower_is_better").default(false).notNull(),
+}, (t) => [uniqueIndex("fund_scoring_factors_measure_idx").on(t.version, t.model, t.measure)]);
+
+/** Minimums a fund must meet to go on the shelf. A fund without the number fails too. */
+export const fundScoringFilters = mysqlTable("fund_scoring_filters", {
+  id: int("id").autoincrement().primaryKey(),
+  version: int("version").notNull(),
+  model: mysqlEnum("model", ["EQUITY", "DEBT"]).notNull(),
+  measure: varchar("measure", { length: 32 }).notNull(), // trackRecord in years, aum in crore, managerTenure in years
+  minValue: decimal("min_value", { precision: 12, scale: 2 }).notNull(),
+}, (t) => [uniqueIndex("fund_scoring_filters_measure_idx").on(t.version, t.model, t.measure)]);
+
+/** The SEBI categories that are scored. A category not listed (hybrid, index, sectoral) is not scored. */
+export const fundScoringCategories = mysqlTable("fund_scoring_categories", {
+  id: int("id").autoincrement().primaryKey(),
+  version: int("version").notNull(),
+  category: varchar("category", { length: 64 }).notNull(), // AMFI's name; old and new names of a category count as one
+  model: mysqlEnum("model", ["EQUITY", "DEBT"]).notNull(),
+  benchmarkJson: json("benchmark_json"), // equity: index code -> share, adding up to 1, such as {"NIFTY_100_TRI": 1}
+}, (t) => [uniqueIndex("fund_scoring_categories_category_idx").on(t.version, t.category)]);
+
+/** The index fund whose returns stand in for an index while benchmark_index_values has no values for it. */
+export const fundScoringIndices = mysqlTable("fund_scoring_indices", {
+  id: int("id").autoincrement().primaryKey(),
+  version: int("version").notNull(),
+  code: varchar("code", { length: 32 }).notNull(), // as in benchmark_index_values, such as NIFTY_100_TRI
+  standInAmfiCode: varchar("stand_in_amfi_code", { length: 32 }).notNull(), // a Direct plan that tracks the index
+  standInName: varchar("stand_in_name", { length: 255 }).notNull(),
+}, (t) => [uniqueIndex("fund_scoring_indices_code_idx").on(t.version, t.code)]);
 
 // Every fund in a review, also those that failed, so a decision can be explained later.
 export const fundScores = mysqlTable("fund_scores", {

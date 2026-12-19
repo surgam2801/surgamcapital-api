@@ -1,3 +1,9 @@
+// The investor's risk profile.
+//   GET  /investors/me/risk-profile/questions?lang=hi   the questionnaire in use, without the points
+//   GET  /investors/me/risk-profile                     the newest profile, or null
+//   POST /investors/me/risk-profile                     { version, answers: { age: 2, ... } }
+// The questions and rules are data (riskRules.ts). A profile is always explained by the version it was
+// answered under, so changing the rules never changes a saved profile.
 import { asc, desc, eq } from "drizzle-orm";
 import { Router } from "express";
 import { z } from "zod";
@@ -6,86 +12,67 @@ import { audit } from "./audit";
 import { me, requireAuth, type Identity } from "./auth";
 import { addMonths, istDate, istMidnight } from "./dates";
 import type { Deps } from "./deps";
-import { handle, parse } from "./http";
+import { ApiError, handle, parse } from "./http";
+import { activeRules, assess, modelPortfolio, rulesOf, say, SECTIONS, tierFor, type Answers, type Language } from "./riskRules";
 
-// Change this when a question, an answer or the scoring changes, so old profiles can be told apart.
-const QUESTIONNAIRE_VERSION = 1;
-const VALID_MONTHS = 12;
+const langQuery = z.object({ lang: z.enum(["en", "hi", "mr"]).catch("en").default("en") });
+const input = z.object({
+  version: z.number().int().positive(),
+  answers: z.record(z.string().max(32), z.number().int().min(1).max(99)),
+});
 
-// Each answer is 1 to 4. Higher means the investor can take more risk.
-const score = z.number().int().min(1).max(4);
-const capacityAnswers = z.strictObject({ age: score, incomeStability: score, dependants: score, emergencyFund: score, emiShare: score, netWorthShare: score });
-const toleranceAnswers = z.strictObject({ experience: score, marketFall: score, tradeOff: score, lossPeriod: score, objective: score, swings: score });
-const input = z.object({ answers: z.strictObject({ ...capacityAnswers.shape, ...toleranceAnswers.shape }) });
-export type Answers = z.infer<typeof input>["answers"];
-
-export type Tier = (typeof riskProfiles.$inferSelect)["tier"];
-export type Horizon = "UNDER_3" | "FROM_3_TO_5" | "FROM_5_TO_7" | "FROM_7";
-export type ModelPortfolio = "SHORT_TERM_GOAL" | "RETIREE" | "GROWTH_LITE" | "GROWTH";
-
-/** Splits the possible scores, 6 to 24, into four near-equal bands. */
-export const tierFor = (total: number): Tier => (total <= 10 ? "CONSERVATIVE" : total <= 15 ? "MODERATE" : total <= 19 ? "MODERATELY_AGGRESSIVE" : "AGGRESSIVE");
-
-/** Being able to afford a loss and being able to stomach it are separate; the lower one decides. */
-export function assess(answers: Answers) {
-  const sum = (keys: string[]) => keys.reduce((n, k) => n + answers[k as keyof Answers], 0);
-  const capacityScore = sum(Object.keys(capacityAnswers.shape));
-  const toleranceScore = sum(Object.keys(toleranceAnswers.shape));
-  const lower = Math.min(capacityScore, toleranceScore);
-  return { capacityScore, toleranceScore, score: lower, tier: tierFor(lower) };
-}
-
-export const horizonFor = (years: number): Horizon => (years < 3 ? "UNDER_3" : years < 5 ? "FROM_3_TO_5" : years < 7 ? "FROM_5_TO_7" : "FROM_7");
-
-const LONGER: Record<Tier, Record<"FROM_5_TO_7" | "FROM_7", ModelPortfolio>> = {
-  CONSERVATIVE: { FROM_5_TO_7: "RETIREE", FROM_7: "RETIREE" },
-  MODERATE: { FROM_5_TO_7: "GROWTH_LITE", FROM_7: "GROWTH" },
-  // The source table has no row for this tier. It gets the more careful of its two neighbours.
-  MODERATELY_AGGRESSIVE: { FROM_5_TO_7: "GROWTH_LITE", FROM_7: "GROWTH" },
-  AGGRESSIVE: { FROM_5_TO_7: "GROWTH", FROM_7: "GROWTH" },
-};
-
-export function modelPortfolio(tier: Tier, years: number): ModelPortfolio {
-  const horizon = horizonFor(years);
-  if (horizon === "UNDER_3") return "SHORT_TERM_GOAL"; // whatever the risk score
-  if (horizon === "FROM_3_TO_5") return "RETIREE";
-  return LONGER[tier][horizon];
+async function questions(deps: Deps, language: Language) {
+  const rules = await activeRules(deps.db);
+  return {
+    version: rules.version,
+    validMonths: rules.validMonths,
+    sections: SECTIONS.map((code) => ({
+      code,
+      questions: rules.questions
+        .filter((q) => q.section === code)
+        .map((q) => ({ code: q.code, text: say(q.text, language), answers: q.options.map((o) => ({ number: o.number, text: say(o.text, language) })) })),
+    })),
+  };
 }
 
 async function current(deps: Deps, id: Identity) {
   const [row] = await deps.db.select().from(riskProfiles).where(eq(riskProfiles.investorId, id.investorId)).orderBy(desc(riskProfiles.id)).limit(1);
   if (!row) return { profile: null };
+  const rules = await rulesOf(deps.db, row.version);
   const goals = await deps.db.select().from(investmentGoals).where(eq(investmentGoals.investorId, id.investorId)).orderBy(asc(investmentGoals.id));
   const year = Number(istDate(deps.now()).slice(0, 4));
   return {
     profile: {
       tier: row.tier,
-      capacity: { score: row.capacityScore, tier: tierFor(row.capacityScore) },
-      tolerance: { score: row.toleranceScore, tier: tierFor(row.toleranceScore) },
+      capacity: { score: row.capacityScore, tier: tierFor(rules, row.capacityScore) },
+      tolerance: { score: row.toleranceScore, tier: tierFor(rules, row.toleranceScore) },
+      version: row.version,
       assessedAt: row.createdAt.toISOString(),
       validUntil: istDate(row.expiresAt),
       expired: row.expiresAt <= deps.now(),
       goals: goals.map((g) => {
-        const years = (g.targetYear ?? g.createdAt.getUTCFullYear() + g.years) - year;
-        return { goalId: String(g.id), name: g.name, years: Math.max(0, years), horizon: horizonFor(years), modelPortfolio: modelPortfolio(row.tier, years) };
+        const years = Math.max(0, (g.targetYear ?? g.createdAt.getUTCFullYear() + g.years) - year);
+        return { goalId: String(g.id), name: g.name, years, modelPortfolio: modelPortfolio(rules, row.tier, years) };
       }),
     },
   };
 }
 
-async function save(deps: Deps, id: Identity, answers: Answers) {
-  const result = assess(answers);
+async function save(deps: Deps, id: Identity, version: number, answers: Answers) {
+  const rules = await activeRules(deps.db);
+  if (version !== rules.version) throw new ApiError(409, "QUESTIONNAIRE_CHANGED", "The questions have changed. Please answer them again.");
+  const result = assess(rules, answers);
   const now = deps.now();
   await deps.db.transaction(async (tx) => {
     await tx.insert(riskProfiles).values({
       investorId: id.investorId,
       ...result,
       responsesJson: answers,
-      version: QUESTIONNAIRE_VERSION,
-      expiresAt: istMidnight(addMonths(istDate(now), VALID_MONTHS)),
+      version,
+      expiresAt: istMidnight(addMonths(istDate(now), rules.validMonths)),
       createdAt: now,
     });
-    await audit(tx, id, "RISK_PROFILE_SAVED", "risk_profiles", id.investorId, { ...result, answers });
+    await audit(tx, id, "RISK_PROFILE_SAVED", "risk_profiles", id.investorId, { ...result, version, answers });
   });
   return current(deps, id);
 }
@@ -93,7 +80,14 @@ async function save(deps: Deps, id: Identity, answers: Answers) {
 export function riskProfileRouter(deps: Deps): Router {
   const r = Router();
   r.use(requireAuth(deps));
+  r.get("/questions", handle((req) => questions(deps, parse(langQuery, req.query).lang)));
   r.get("/", handle((req) => current(deps, me(req))));
-  r.post("/", handle((req) => save(deps, me(req), parse(input, req.body).answers), 201));
+  r.post(
+    "/",
+    handle((req) => {
+      const body = parse(input, req.body);
+      return save(deps, me(req), body.version, body.answers);
+    }, 201),
+  );
   return r;
 }

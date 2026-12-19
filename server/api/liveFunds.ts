@@ -12,7 +12,7 @@ import { averageAum, expenseRatios, fundKey, fundName, fundSize, type Plan } fro
 import { navHistory } from "../mf/history";
 import { addDays, daysBetween, istDate } from "./dates";
 import type { Deps } from "./deps";
-import { categoryKey, MEASURES, modelFor, type Fund, type Measure } from "./fundScore";
+import { categoryKey, categoryRule, MEASURES, type Fund, type Measure, type ScoringRules } from "./fundScore";
 import { blend, consistency, downsideCapture, infoRatio, monthBefore, monthEnds, monthlyReturns, sortino, type MonthEnds } from "./navMeasures";
 
 /** What a facts sheet may set. The rest comes from live sources. */
@@ -20,43 +20,18 @@ export const FACT_KEYS = ["managerTenure", "top10Weight", "creditQuality", "dura
 export type Facts = Partial<Pick<Fund, (typeof FACT_KEYS)[number]>>;
 
 const MAX_NAV_AGE_DAYS = 15; // older means the fund was merged or wound up
-const MAX_FACTS_AGE_DAYS = 120; // one quarter, and a month to publish
 const MAX_MISSING = 0.05; // of all funds, before a source counts as broken
 const WORKERS = 3; // leaves room for people who are waiting for a screen
 
-// Index values need a licence. Until `benchmark_index_values` holds them (under these codes), the
-// Direct plan of a fund that tracks the index stands in: it trails the index only by its small cost.
-const INDICES = {
-  NIFTY_100_TRI: "147666", // Axis Nifty 100 Index Fund
-  NIFTY_500_TRI: "147625", // Motilal Oswal Nifty 500 Index Fund
-  NIFTY_MIDCAP_150_TRI: "147622", // Motilal Oswal Nifty Midcap 150 Index Fund
-  NIFTY_SMALLCAP_250_TRI: "147623", // Motilal Oswal Nifty Smallcap 250 Index Fund
-} as const;
-const RISK_FREE = "119833"; // SBI Overnight Fund, Direct plan
+// Which categories are scored, their benchmarks, and the index funds that stand in for index values
+// come from the scoring rules (fund_scoring_categories and fund_scoring_indices). Index values need a
+// licence: until `benchmark_index_values` holds them, the stand-in fund's returns are used.
 
-const ALL: Mix = { NIFTY_500_TRI: 1 };
-type Mix = Partial<Record<keyof typeof INDICES, number>>;
-/** Sectoral and thematic funds are left out: one category, but no common benchmark and no real peers. */
-const BENCHMARKS = new Map<string, Mix>(
-  Object.entries({
-    "Large Cap": { NIFTY_100_TRI: 1 },
-    "Large & Mid Cap": { NIFTY_100_TRI: 0.5, NIFTY_MIDCAP_150_TRI: 0.5 }, // how Nifty LargeMidcap 250 is made up
-    "Mid Cap": { NIFTY_MIDCAP_150_TRI: 1 },
-    "Small Cap": { NIFTY_SMALLCAP_250_TRI: 1 },
-    "Multi Cap": { NIFTY_100_TRI: 0.5, NIFTY_MIDCAP_150_TRI: 0.25, NIFTY_SMALLCAP_250_TRI: 0.25 }, // Nifty 500 Multicap 50:25:25
-    "Flexi Cap": ALL,
-    Focused: ALL,
-    Value: ALL,
-    Contra: ALL,
-    "Dividend Yield": ALL,
-    ELSS: ALL,
-  } satisfies Record<string, Mix>).map(([category, mix]) => [categoryKey(category), mix]),
-);
-
-function isScored(s: Scheme): boolean {
-  const model = modelFor(s.subCategory);
-  if (model === "EQUITY") return s.category === "Equity" && BENCHMARKS.has(categoryKey(s.subCategory));
-  return model === "DEBT" && s.category === "Debt";
+/** In the rules, and an equity category with a benchmark or a debt category. */
+function isScored(rules: ScoringRules, s: Scheme): boolean {
+  const rule = categoryRule(rules, s.subCategory);
+  if (rule?.model === "EQUITY") return s.category === "Equity" && rule.benchmark !== null;
+  return rule?.model === "DEBT" && s.category === "Debt";
 }
 
 const OTHER_PLAN = /\bdirect\b|idcw|dividend|income distribution|payout|reinvest|bonus|unclaimed|segregated|discontinued|institutional/i;
@@ -79,21 +54,24 @@ export function mainPlans(schemes: Scheme[], plans: Map<string, Plan>): Map<stri
 
 type Context = Pick<Deps, "db" | "now">;
 
-async function freshFacts(ctx: Context, today: string): Promise<Map<string, Facts>> {
-  const rows = await ctx.db.select().from(fundFacts).where(gte(fundFacts.asOf, addDays(today, -MAX_FACTS_AGE_DAYS)));
-  return new Map(rows.map((r) => [r.amfiCode, r.factsJson as Facts]));
+/** Starts the source name of made-up facts (server/mock/fundFacts.ts), so a draft that used them says so. */
+export const SAMPLE_FACTS = "SAMPLE facts, made up for development";
+
+async function freshFacts(ctx: Context, today: string, maxAgeDays: number): Promise<{ facts: Map<string, Facts>; samples: Set<string> }> {
+  const rows = await ctx.db.select().from(fundFacts).where(gte(fundFacts.asOf, addDays(today, -maxAgeDays)));
+  return { facts: new Map(rows.map((r) => [r.amfiCode, r.factsJson as Facts])), samples: new Set(rows.filter((r) => r.sourceName.startsWith(SAMPLE_FACTS)).map((r) => r.amfiCode)) };
 }
 
 /** Throws when a source is down: a draft made from half the data would look like a real result. */
-export async function liveFunds(ctx: Context, log: (text: string) => void = () => {}): Promise<{ funds: Fund[]; sourceName: string }> {
+export async function liveFunds(ctx: Context, rules: ScoringRules, log: (text: string) => void = () => {}): Promise<{ funds: Fund[]; sourceName: string }> {
   const today = istDate(ctx.now());
   const month = monthBefore(today.slice(0, 7), 1); // the last complete month
 
   log("Reading expense ratios and fund sizes from AMFI...");
   const ters = await expenseRatios(today);
   const { period, plans } = await averageAum();
-  const facts = await freshFacts(ctx, today);
-  const listed = (await allSchemes()).filter((s) => isScored(s) && daysBetween(s.navDate, today) <= MAX_NAV_AGE_DAYS);
+  const { facts, samples } = await freshFacts(ctx, today, rules.factsMaxAgeDays);
+  const listed = (await allSchemes()).filter((s) => isScored(rules, s) && daysBetween(s.navDate, today) <= MAX_NAV_AGE_DAYS);
   const named = [...mainPlans(listed, plans)];
   if (!named.length) throw new Error("The live fund list is not available.");
   // AMFI gives an expense ratio for every fund. A name without one is a leftover plan of a fund that is
@@ -127,17 +105,18 @@ export async function liveFunds(ctx: Context, log: (text: string) => void = () =
   const official = await ctx.db.select().from(benchmarkIndexValues).where(gte(benchmarkIndexValues.valueOn, `${monthBefore(month, 37)}-01`)).orderBy(benchmarkIndexValues.valueOn);
   const indices = new Map<string, number[]>();
   let standIns = 0;
-  for (const [index, code] of Object.entries(INDICES)) {
+  const used = new Set(rules.categories.flatMap((c) => Object.keys(c.benchmark ?? {})));
+  for (const { code: index, standInAmfiCode } of rules.indices.filter((i) => used.has(i.code))) {
     const values = monthlyReturns(monthEnds(official.filter((v) => v.benchmarkCode === index).map((v) => ({ date: v.valueOn, nav: Number(v.closeValue) }))), month);
     if (!values) standIns++;
-    indices.set(index, values ?? (await returnsOf(code, index)));
+    indices.set(index, values ?? (await returnsOf(standInAmfiCode, index)));
   }
-  const riskFree = await returnsOf(RISK_FREE, "the risk-free rate");
+  const riskFree = await returnsOf(rules.riskFreeAmfiCode, "the risk-free rate");
 
   const groups = Map.groupBy(funds, (f) => categoryKey(f.scheme.subCategory));
   const out: Fund[] = [];
-  for (const [category, peers] of [...groups].sort(([, a], [, b]) => b[0].scheme.category.localeCompare(a[0].scheme.category) || a[0].scheme.subCategory.localeCompare(b[0].scheme.subCategory))) {
-    const mix = BENCHMARKS.get(category);
+  for (const [, peers] of [...groups].sort(([, a], [, b]) => b[0].scheme.category.localeCompare(a[0].scheme.category) || a[0].scheme.subCategory.localeCompare(b[0].scheme.subCategory))) {
+    const mix = categoryRule(rules, peers[0].scheme.subCategory)?.benchmark ?? undefined;
     const benchmark = mix && blend(Object.entries(mix).map(([index, weight]) => ({ weight, returns: indices.get(index)! })));
     const steady = consistency(peers.map((f) => f.navs), month);
     peers.forEach(({ key, scheme, since, navs }, i) => {
@@ -163,6 +142,8 @@ export async function liveFunds(ctx: Context, log: (text: string) => void = () =
   const terDate = [...ters.values()].reduce((max, t) => (t.date > max ? t.date : max), "");
   const sources = [`NAV history to ${month}`, `TER to ${terDate}`, `average AUM ${period}`];
   if (standIns) sources.push("index funds in place of the benchmarks");
+  const sampled = out.filter((f) => samples.has(f.amfiCode!)).length;
+  if (sampled) sources.push(`MADE-UP SAMPLE facts for ${sampled} funds, not for real advice`);
   return { funds: out, sourceName: `${LIVE_SOURCE}: ${sources.join("; ")}` };
 }
 

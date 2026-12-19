@@ -1,5 +1,5 @@
-// The approved shelf: the only funds a recommendation may use. Scoring makes a draft; a person signs
-// it off, and the approval lasts one quarter.
+// The approved shelf: the only funds a recommendation may use. Scoring makes a draft under the scoring
+// rules in use (scoringRules.ts); a person signs it off, and the approval lasts as long as those rules say.
 import { and, asc, desc, eq, like } from "drizzle-orm";
 import { Router } from "express";
 import { fundFacts, fundScores, shelfReviews } from "../../drizzle/schema";
@@ -8,32 +8,35 @@ import { requireAuth } from "./auth";
 import { addMonths, isRealDate, istDate } from "./dates";
 import { affected, insertId } from "./db";
 import type { Deps } from "./deps";
-import { byCategory, categoryKey, concerns, coverage, FACTORS, LABEL, modelFor, scoreFunds, splitFailures, type Fund, type Measure, type Scored } from "./fundScore";
+import { byCategory, categoryKey, categoryRule, concerns, coverage, factorsOf, LABEL, scoreFunds, splitFailures, type Fund, type ScoringRules, type Scored } from "./fundScore";
 import { handle } from "./http";
 import { FACT_KEYS, LIVE_SOURCE, liveFunds } from "./liveFunds";
+import { activeScoringRules, scoringRulesOf } from "./scoringRules";
 
 type Context = Pick<Deps, "db" | "now">;
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
 /** A wrong code would put the wrong fund on the shelf, so each one is checked against AMFI's list. */
-async function checkCodes(funds: Fund[]) {
+async function checkCodes(rules: ScoringRules, funds: Fund[]) {
   for (const f of funds) {
     if (!f.amfiCode) continue;
     const scheme = await getScheme(f.amfiCode);
     if (!scheme) throw new Error(`${f.name}: AMFI has no open Regular Growth fund with code ${f.amfiCode}.`);
     if (categoryKey(scheme.subCategory) !== categoryKey(f.category)) throw new Error(`${f.name}: code ${f.amfiCode} is ${scheme.name}, in ${scheme.subCategory}, not ${f.category}.`);
     // AMFI has a "Sectoral Fund" category for equity and another one for debt.
-    const other = { EQUITY: "Debt", DEBT: "Equity" }[modelFor(f.category) ?? "EQUITY"];
-    if (scheme.category === other) throw new Error(`${f.name}: this is ${other === "Debt" ? "a debt" : "an equity"} fund, so it cannot be scored as ${f.category}.`);
+    const model = categoryRule(rules, f.category)?.model;
+    const other = model && { EQUITY: "Debt", DEBT: "Equity" }[model];
+    if (other && scheme.category === other) throw new Error(`${f.name}: this is ${other === "Debt" ? "a debt" : "an equity"} fund, so it cannot be scored as ${f.category}.`);
   }
 }
 
-/** Scores the funds and keeps every result, also of those that failed, as a draft. */
-export async function draftShelf(ctx: Context, funds: Fund[], sourceName: string): Promise<{ reviewId: number; scored: Scored[] }> {
-  await checkCodes(funds);
-  const scored = scoreFunds(funds);
+/** Scores the funds under the rules in use and keeps every result, also of those that failed, as a draft. */
+export async function draftShelf(ctx: Context, funds: Fund[], sourceName: string, given?: ScoringRules): Promise<{ reviewId: number; scored: Scored[] }> {
+  const rules = given ?? (await activeScoringRules(ctx.db));
+  await checkCodes(rules, funds);
+  const scored = scoreFunds(rules, funds);
   const reviewId = await ctx.db.transaction(async (tx) => {
-    const id = insertId(await tx.insert(shelfReviews).values({ sourceName: sourceName.slice(0, 255), createdAt: ctx.now() }));
+    const id = insertId(await tx.insert(shelfReviews).values({ sourceName: sourceName.slice(0, 255), rulesVersion: rules.version, createdAt: ctx.now() }));
     await tx.insert(fundScores).values(
       scored.map(({ name, category, amfiCode, model, percentiles, failures, score, rank, onShelf, ...measures }) => ({
         reviewId: id,
@@ -56,12 +59,13 @@ export async function draftShelf(ctx: Context, funds: Fund[], sourceName: string
 
 const REFRESH_MS = 7 * 24 * 60 * 60 * 1000;
 
-/** Background job: a new draft from live data every week. Only a person can sign one off. */
+/** Background job: a new draft from live data every week, and as soon as new rules are in use. Only a person can sign one off. */
 export async function refreshLiveDraft(ctx: Context): Promise<void> {
-  const [last] = await ctx.db.select({ at: shelfReviews.createdAt }).from(shelfReviews).where(like(shelfReviews.sourceName, `${LIVE_SOURCE}%`)).orderBy(desc(shelfReviews.id)).limit(1);
-  if (last && ctx.now().getTime() - last.at.getTime() < REFRESH_MS) return;
-  const { funds, sourceName } = await liveFunds(ctx);
-  const { reviewId } = await draftShelf(ctx, funds, sourceName);
+  const rules = await activeScoringRules(ctx.db);
+  const [last] = await ctx.db.select({ at: shelfReviews.createdAt, rulesVersion: shelfReviews.rulesVersion }).from(shelfReviews).where(like(shelfReviews.sourceName, `${LIVE_SOURCE}%`)).orderBy(desc(shelfReviews.id)).limit(1);
+  if (last && (last.rulesVersion ?? 1) === rules.version && ctx.now().getTime() - last.at.getTime() < REFRESH_MS) return;
+  const { funds, sourceName } = await liveFunds(ctx, rules);
+  const { reviewId } = await draftShelf(ctx, funds, sourceName, rules);
   console.log(`[api/v1] scored ${funds.length} funds from live data: draft ${reviewId}`);
 }
 
@@ -70,7 +74,7 @@ export async function importFacts(ctx: Context, funds: Fund[], sourceName: strin
   if (!isRealDate(asOf) || asOf > istDate(ctx.now())) throw new Error("Give the date of the numbers as YYYY-MM-DD, not in the future.");
   const uncoded = funds.filter((f) => !f.amfiCode).map((f) => f.name);
   if (uncoded.length) throw new Error(`These funds need an AMFI code: ${uncoded.join(", ")}.`);
-  await checkCodes(funds);
+  await checkCodes(await activeScoringRules(ctx.db), funds);
   await ctx.db.transaction(async (tx) => {
     for (const f of funds) {
       const row = { factsJson: Object.fromEntries(FACT_KEYS.filter((k) => f[k] !== null).map((k) => [k, f[k]])), sourceName: sourceName.slice(0, 255), asOf };
@@ -80,14 +84,18 @@ export async function importFacts(ctx: Context, funds: Fund[], sourceName: strin
   return funds.length;
 }
 
-/** Signs off a draft. It replaces the shelf in use and lasts three months. */
+/** Signs off a draft scored under the rules in use. It replaces the shelf in use, for as long as the rules say. */
 export async function approveShelf(ctx: Context, reviewId: number, approvedBy: string): Promise<{ validTo: string; funds: number }> {
   if (approvedBy.trim().length < 3) throw new Error("Give the name of the person who signs off.");
   const funds = await ctx.db.select().from(fundScores).where(and(eq(fundScores.reviewId, reviewId), eq(fundScores.onShelf, true)));
   if (!funds.length) throw new Error(`Draft ${reviewId} does not exist or has no fund on its shelf.`);
+  const [review] = await ctx.db.select({ rulesVersion: shelfReviews.rulesVersion }).from(shelfReviews).where(eq(shelfReviews.id, reviewId));
+  const rules = await activeScoringRules(ctx.db);
+  const scoredUnder = review?.rulesVersion ?? 1;
+  if (scoredUnder !== rules.version) throw new Error(`Draft ${reviewId} was scored under rules version ${scoredUnder}, but version ${rules.version} is in use. Score again: npm run shelf -- score`);
   const unknown = funds.filter((f) => !f.amfiCode).map((f) => f.fundName);
   if (unknown.length) throw new Error(`These funds need an AMFI code before they can be recommended: ${unknown.join(", ")}.`);
-  const validTo = addMonths(istDate(ctx.now()), 3);
+  const validTo = addMonths(istDate(ctx.now()), rules.shelfValidMonths);
   const done = await ctx.db
     .update(shelfReviews)
     .set({ status: "APPROVED", approvedBy: approvedBy.trim().slice(0, 255), approvedAt: ctx.now(), validTo })
@@ -113,6 +121,7 @@ export async function approvedShelf(ctx: Context): Promise<ShelfFund[]> {
 async function latestReview(ctx: Context) {
   const [review] = await ctx.db.select().from(shelfReviews).orderBy(desc(shelfReviews.id)).limit(1);
   if (!review) return { review: null };
+  const rules = await scoringRulesOf(ctx.db, review.rulesVersion);
   const rows = await ctx.db.select().from(fundScores).where(eq(fundScores.reviewId, review.id)).orderBy(asc(fundScores.id));
   const funds = rows.map((f) => {
     const percentiles = f.percentilesJson as Scored["percentiles"];
@@ -125,10 +134,10 @@ async function latestReview(ctx: Context) {
       rank: f.categoryRank,
       onShelf: f.onShelf,
       failures: f.failuresJson as string[],
-      coverage: coverage(f.model, percentiles),
-      factors: Object.entries(FACTORS[f.model]).map(([key, { weight }]) => {
-        const value = measures[key as Measure];
-        return { name: LABEL[key as Measure], weight, value: value === null ? null : round2(value), percentile: percentiles[key as Measure] ?? null };
+      coverage: coverage(rules, f.model, percentiles),
+      factors: factorsOf(rules, f.model).map(([key, { weight }]) => {
+        const value = measures[key];
+        return { name: LABEL[key], weight, value: value === null ? null : round2(value), percentile: percentiles[key] ?? null };
       }),
     };
   });
@@ -140,8 +149,9 @@ async function latestReview(ctx: Context) {
       scoredAt: review.createdAt.toISOString(),
       approvedBy: review.approvedBy,
       validTo: review.validTo,
+      rulesVersion: rules.version,
       categories: byCategory(funds).map((c) => ({ ...c, funds: c.funds.map((f) => ({ ...f, ...splitFailures(f.failures) })) })),
-      concerns: concerns(funds),
+      concerns: concerns(rules, funds),
     },
   };
 }

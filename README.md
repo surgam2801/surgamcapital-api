@@ -104,7 +104,7 @@ Replies are `{ success, message, data, timestamp }`, or `{ success: false, error
 | `/auth` | `auth.ts`, `otp.ts` | Register, sign in, verification codes, token refresh, password reset |
 | `/mutual-funds` | `funds.ts`, `fundData.ts` | Browse, search, compare, details, NAV history, returns |
 | `/investors/me/watchlist` | `funds.ts` | Saved funds |
-| `/investors/me/risk-profile` | `riskProfile.ts` | Risk questionnaire, the resulting profile, and the model portfolio for each goal |
+| `/investors/me/risk-profile` | `riskProfile.ts`, `riskRules.ts` | Risk questions (`/questions?lang=hi`), the resulting profile, and the model portfolio for each goal |
 | `/onboarding` | `kyc.ts` | KYC application, Aadhaar code, selfie, submission |
 | `/investors/me` | `investors.ts` | Profile, language and theme, bank accounts, mandates, nominees |
 | `/invest`, `/orders` | `orders.ts` | Order options, order code, lump sum, SIP, redemption, order status |
@@ -141,6 +141,35 @@ servers doing the same work.
 
 Fund returns are worked out from NAV history and kept in `scheme_returns`, 20 funds a minute at most.
 A new database takes about three hours to fill; until then a fund's returns are fetched when it is first viewed.
+
+## Client risk profile and its rules
+
+The questions, their answers and points, the tier bands, the model portfolio for each tier and years
+left to a goal, and how many months a profile lasts are data, in five tables: `risk_questionnaires`,
+`risk_questions`, `risk_answer_options`, `risk_tier_bands` and `risk_model_portfolios`. The app loads
+the questions from the API in the investor's language (English, Hindi or Marathi; English when a
+translation is missing), so the advisory team can change them without an app release.
+
+The method stays in `server/api/riskRules.ts`: each section's points are added up, and the lower of
+the two totals (capacity and tolerance) decides the tier.
+
+Every change is a new version, and a version that has been in use is never edited or removed:
+each saved profile is explained by the version it was answered under. A new database gets version 1
+(`server/api/riskQuestionnaireV1.ts`) the first time the questions are asked for. To change the rules:
+
+```bash
+npm run risk -- list                                   # every version, and which one is in use
+npm run risk -- show                                   # the version in use, with points, bands and portfolios
+npm run risk -- copy                                   # makes a draft copy, say version 2
+# edit version 2's rows in the five tables
+npm run risk -- check 2                                # gaps in the bands or portfolios, broken questions
+npm run risk -- activate 2 --by "Full Name"            # new profiles use it; the old version is retired
+npm run risk -- delete 2                               # throws away a draft instead
+```
+
+`check` refuses a version whose bands leave a possible total without a tier, or overlap, or whose
+model portfolios leave a gap in the years. Answers sent for a version that is no longer in use are
+refused with `QUESTIONNAIRE_CHANGED`, and the app then loads the new questions.
 
 ## Fund scoring and the approved shelf
 

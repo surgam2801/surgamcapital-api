@@ -10,6 +10,7 @@
     "mock:reset": "cross-env NODE_ENV=development tsx server/mock/start.ts --reset",
     "bse:readiness": "tsx scripts/bse-readiness.ts",
     "shelf": "cross-env NODE_ENV=development tsx server/shelf.ts",
+    "risk": "cross-env NODE_ENV=development tsx server/risk.ts",
     "test": "vitest run",
     "build": "esbuild server/_core/index.ts --platform=node --packages=external --bundle --format=esm --outdir=dist",
     "start": "cross-env NODE_ENV=production node dist/index.js",

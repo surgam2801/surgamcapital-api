@@ -156,8 +156,9 @@ async function run(config: ApiConfig, db: Db, realNow: Date, log: (line: string)
     await giveAdvisor("priya.nair");
   });
   // Recent, because a risk profile lasts 12 months.
-  priya(ago(4, 12), (call) =>
+  priya(ago(4, 12), async (call) =>
     call("POST", "/investors/me/risk-profile", {
+      version: (await call("GET", "/investors/me/risk-profile/questions")).version,
       answers: { age: 3, incomeStability: 3, dependants: 3, emergencyFund: 3, emiShare: 3, netWorthShare: 3, experience: 3, marketFall: 3, tradeOff: 3, lossPeriod: 3, objective: 3, swings: 2 },
     }),
   );

@@ -124,7 +124,7 @@ async function runInstalment(deps: Deps, plan: Plan, today: string): Promise<Pla
     else if (amount > Number(mandate.maxAmount)) [status, failureReason] = ["FAILED", "The instalment is above the mandate limit."];
 
     const instalmentId = insertId(
-      await tx.insert(sipInstalments).values({ planId: p.id, investorId: p.investorId, orderNumber: number, instalmentNo: earlier.length + 1, dueOn, amount: amount.toFixed(2), status, failureReason }),
+      await tx.insert(sipInstalments).values({ planId: p.id, investorId: p.investorId, orderNumber: number, instalmentNo: earlier.length + 1, dueOn, amount: amount.toFixed(2), status, failureReason }).returning({ id: sipInstalments.id }),
     );
     const resumed = p.status === "PAUSED" && !paused ? { status: "ACTIVE" as const, pausedUntil: null } : {};
     await tx.update(recurringPlans).set({ nextRunDate: istMidnight(nextSipDate(p.executionDay, dueOn)), ...resumed }).where(eq(recurringPlans.id, p.id));
@@ -138,7 +138,7 @@ async function runInstalment(deps: Deps, plan: Plan, today: string): Promise<Pla
         mandateId: mandate!.id,
         method: "MANDATE",
         amount: amount.toFixed(2),
-      }),
+      }).returning({ id: payments.id }),
     );
   });
   const paymentId = await collect.catch((err) => {

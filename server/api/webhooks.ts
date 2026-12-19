@@ -78,8 +78,7 @@ async function receive(deps: Deps, req: Request) {
   const key = and(eq(providerEvents.provider, provider), eq(providerEvents.externalEventId, event.id));
   await deps.db
     .insert(providerEvents)
-    .ignore()
-    .values({ provider, externalEventId: event.id, eventType: event.type, payloadEncrypted: encryptText(deps.config.encryptionKey, body, `event:${provider}:${event.id}`) });
+    .values({ provider, externalEventId: event.id, eventType: event.type, payloadEncrypted: encryptText(deps.config.encryptionKey, body, `event:${provider}:${event.id}`) }).onConflictDoNothing();
   const [row] = await deps.db.select().from(providerEvents).where(key);
   if (row.processedAt) return { received: true, duplicate: true };
 

@@ -126,7 +126,7 @@ async function addBank(deps: Deps, id: Identity, input: z.infer<typeof bankInput
         accountNumberMasked: maskAccount(input.accountNumber.slice(-4)),
         accountHash,
         ifscCode: input.ifsc,
-      }),
+      }).returning({ id: bankAccounts.id }),
     );
   }).catch((err) => {
     if (isDuplicate(err)) throw new ApiError(409, "DUPLICATE_REQUEST", "This account is already being added.");
@@ -175,7 +175,7 @@ async function addMandate(deps: Deps, id: Identity, input: z.infer<typeof mandat
       umrn: result.umrn ?? null,
       authorisationUrl: result.authorisationUrl ?? null,
       status: result.status,
-    }),
+    }).returning({ id: mandates.id }),
   );
   await audit(deps.db, id, "MANDATE_CREATED", "mandates", mandateId, { type, maxAmount: input.maxAmount });
   const [row] = await deps.db.select().from(mandates).where(eq(mandates.id, mandateId));

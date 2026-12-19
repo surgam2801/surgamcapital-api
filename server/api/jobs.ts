@@ -24,7 +24,7 @@ export async function cleanUp(deps: Deps): Promise<void> {
 /** True for one server at a time. The lock ends by itself if that server dies. */
 async function acquire(deps: Deps, name: string, ms: number): Promise<boolean> {
   const now = deps.now();
-  await deps.db.insert(jobLocks).ignore().values({ name, lockedUntil: new Date(0 + DAY_MS) });
+  await deps.db.insert(jobLocks).values({ name, lockedUntil: new Date(0 + DAY_MS) }).onConflictDoNothing();
   const res = await deps.db.update(jobLocks).set({ lockedUntil: new Date(now.getTime() + ms) }).where(and(eq(jobLocks.name, name), lt(jobLocks.lockedUntil, now)));
   return affected(res) === 1;
 }

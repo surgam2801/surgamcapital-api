@@ -1,5 +1,6 @@
 // Starts the mobile API on a free port with a clean database, fake providers and a fixed clock.
-// Set TEST_DATABASE_URL (a MySQL database whose name contains "test") to run on real MySQL.
+// Runs on PGlite (Postgres inside Node) by default. Set TEST_DATABASE_URL (a Postgres database whose
+// name contains "test") to run on a real server.
 import express from "express";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -7,7 +8,6 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { sql } from "drizzle-orm";
-import { migrate } from "drizzle-orm/mysql2/migrator";
 import { createApiRouter } from "../../server/api";
 import { loadConfig } from "../../server/api/config";
 import { openDb } from "../../server/api/db";
@@ -25,19 +25,21 @@ export type Harness = {
   close(): Promise<void>;
 };
 
-async function prepareMysql(url: string) {
+/** Empties the test database, then builds it from the migrations, as a deployment would. */
+async function prepareDatabase(url: string) {
+  if (url.startsWith("pglite:")) return;
   const name = new URL(url).pathname.slice(1);
   if (!/test/i.test(name) || !/^\w+$/.test(name)) throw new Error("TEST_DATABASE_URL must name a database containing 'test': its tables are dropped");
   const { db, close } = openDb(url);
-  const [rows] = (await db.execute(sql`select table_name as name from information_schema.tables where table_schema = database()`)) as unknown as [{ name: string }[]];
-  for (const { name: table } of rows) await db.execute(sql.raw(`drop table \`${table}\``));
-  await migrate(db, { migrationsFolder: "drizzle/migrations" });
+  await db.execute(sql`drop schema if exists public cascade`);
+  await db.execute(sql`drop schema if exists drizzle cascade`);
+  await db.execute(sql`create schema public`);
   await close();
 }
 
 export async function startApi(now = "2026-12-12T06:00:00Z"): Promise<Harness> {
-  const url = process.env.TEST_DATABASE_URL ?? "sqlite::memory:";
-  if (!url.startsWith("sqlite:")) await prepareMysql(url);
+  const url = process.env.TEST_DATABASE_URL ?? "pglite:memory";
+  await prepareDatabase(url);
   const config = loadConfig({
     NODE_ENV: "test",
     DATABASE_URL: url,
@@ -46,7 +48,8 @@ export async function startApi(now = "2026-12-12T06:00:00Z"): Promise<Harness> {
     PUBLIC_BASE_URL: "http://localhost:3000",
     WEBHOOK_SECRET_ACME: "acme-secret",
   } as NodeJS.ProcessEnv);
-  const { db, close } = openDb(config.databaseUrl);
+  const { db, migrate, close } = openDb(config.databaseUrl);
+  await migrate();
   let clock = new Date(now);
   const sms: Harness["sms"] = [];
   const deps: Deps = { config, db, now: () => clock, providers: { ...createProviders(config), ...mockProviders({ now: () => clock }) } };

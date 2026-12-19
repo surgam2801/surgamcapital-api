@@ -240,13 +240,13 @@ async function create(deps: Deps, id: Identity, order: Purchase | Redemption, ke
       await tx.select({ id: investorProfiles.id }).from(investorProfiles).where(eq(investorProfiles.id, id.investorId)).for("update");
       const size = await redemptionSize(deps, tx, order);
       const payoutDays = schemeClass(order.scheme.subCategory) === "Liquid" ? 1 : 3;
-      basketId = insertId(await tx.insert(orderBaskets).values({ ...head, mode: "REDEMPTION", totalAmount: size.amount, status: "PROCESSING", expectedPayoutOn: addBusinessDays(today, payoutDays) }));
+      basketId = insertId(await tx.insert(orderBaskets).values({ ...head, mode: "REDEMPTION", totalAmount: size.amount, status: "PROCESSING", expectedPayoutOn: addBusinessDays(today, payoutDays) }).returning({ id: orderBaskets.id }));
       await tx.insert(orders).values({ ...common, ...size, orderNumber: `${ref}-1`, basketId, schemeId: order.scheme.id, folioId: order.holding.folioId, orderType: "REDEMPTION" });
     } else {
       const isSip = order.mode === "SIP";
       const firstDebitOn = isSip ? nextSipDate(order.sipDay!, today) : today;
       basketId = insertId(
-        await tx.insert(orderBaskets).values({ ...head, mode: order.mode, goalId: order.goalId, totalAmount: order.total.toFixed(2), status: isSip ? "SUCCESSFUL" : "PENDING", firstDebitOn }),
+        await tx.insert(orderBaskets).values({ ...head, mode: order.mode, goalId: order.goalId, totalAmount: order.total.toFixed(2), status: isSip ? "SUCCESSFUL" : "PENDING", firstDebitOn }).returning({ id: orderBaskets.id }),
       );
       for (const [i, line] of order.lines.entries()) {
         const orderId = insertId(
@@ -259,7 +259,7 @@ async function create(deps: Deps, id: Identity, order: Purchase | Redemption, ke
             orderType: isSip ? "SIP" : "PURCHASE",
             amount: line.amount.toFixed(2),
             exchangeStatus: isSip ? "ACCEPTED" : "QUEUED", // a SIP order only registers the plan
-          }),
+          }).returning({ id: orders.id }),
         );
         if (isSip) {
           await tx.insert(recurringPlans).values({
@@ -280,7 +280,7 @@ async function create(deps: Deps, id: Identity, order: Purchase | Redemption, ke
       }
       if (!isSip) {
         paymentId = insertId(
-          await tx.insert(payments).values({ reference: `${ref}-PAY`, investorId: id.investorId, basketId, bankAccountId: order.pay.bankAccountId, method: order.pay.method, amount: order.total.toFixed(2) }),
+          await tx.insert(payments).values({ reference: `${ref}-PAY`, investorId: id.investorId, basketId, bankAccountId: order.pay.bankAccountId, method: order.pay.method, amount: order.total.toFixed(2) }).returning({ id: payments.id }),
         );
       }
     }

@@ -1,0 +1,26 @@
+# Local Postgres for development, matching the major version planned on AWS RDS.
+# Start: pnpm db:up   Stop: pnpm db:down   Wipe: docker compose down -v
+# These passwords are for your machine only. Never reuse them on a server.
+services:
+  postgres:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: surgam
+      POSTGRES_PASSWORD: surgam
+      POSTGRES_DB: surgamcapital
+      TZ: UTC
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      # Postgres 18 images keep data under /var/lib/postgresql (not .../data).
+      - pgdata:/var/lib/postgresql
+      - ./docker/postgres-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U surgam -d surgamcapital"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  pgdata:

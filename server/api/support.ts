@@ -124,7 +124,7 @@ async function conversation(deps: Deps, req: Request) {
   const id = me(req);
   const mine = eq(supportConversations.userId, id.userId);
   const advisor = await advisorFor(deps, id.investorId);
-  await deps.db.insert(supportConversations).ignore().values({ userId: id.userId, partnerId: advisor.partnerId });
+  await deps.db.insert(supportConversations).values({ userId: id.userId, partnerId: advisor.partnerId }).onConflictDoNothing();
   const [row] = await deps.db.select().from(supportConversations).where(mine);
   return { row, advisor };
 }
@@ -133,7 +133,7 @@ async function sendMessage(deps: Deps, req: Request) {
   await limit(deps, "chatByUser", String(me(req).userId));
   const { message } = parse(z.object({ message: z.string().trim().min(1, "Type a message first.").max(2000, "Please keep the message under 2,000 characters.") }), req.body);
   const { row, advisor } = await conversation(deps, req);
-  const messageId = insertId(await deps.db.insert(supportMessages).values({ conversationId: row.id, senderType: "INVESTOR", senderUserId: me(req).userId, body: message }));
+  const messageId = insertId(await deps.db.insert(supportMessages).values({ conversationId: row.id, senderType: "INVESTOR", senderUserId: me(req).userId, body: message }).returning({ id: supportMessages.id }));
   await deps.db.update(supportConversations).set({ status: "OPEN", partnerId: advisor.partnerId, lastMessageAt: deps.now() }).where(eq(supportConversations.id, row.id));
   return { advisorName: advisor.name, conversationId: String(row.id), messageId: String(messageId) };
 }

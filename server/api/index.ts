@@ -44,6 +44,9 @@ export function createApiRouter(deps: Deps): Router {
   return r;
 }
 
-export function createDeps(config: ApiConfig = loadConfig()): Deps {
-  return { config, db: openDb(config.databaseUrl).db, providers: createProviders(config), now: () => new Date() };
+export async function createDeps(config: ApiConfig = loadConfig()): Promise<Deps> {
+  const { db, migrate } = openDb(config.databaseUrl, { caFile: config.databaseCaFile });
+  // Locally the schema follows the code by itself. Production runs `pnpm db:migrate` as a deploy step.
+  if (config.isLocal) await migrate();
+  return { config, db, providers: createProviders(config), now: () => new Date() };
 }

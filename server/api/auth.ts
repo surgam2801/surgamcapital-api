@@ -65,7 +65,7 @@ async function addRefreshToken(deps: Deps, db: Conn, sessionId: number, expiresA
 async function startSession(deps: Deps, db: Conn, userId: number, info: RequestInfo): Promise<Tokens> {
   const publicId = uuid();
   const expiresAt = new Date(deps.now().getTime() + REFRESH_TTL_MS);
-  const res = await db.insert(userSessions).values({ publicId, userId, expiresAt, ipAddress: info.ip ?? null, userAgent: info.userAgent ?? null });
+  const res = await db.insert(userSessions).values({ publicId, userId, expiresAt, ipAddress: info.ip ?? null, userAgent: info.userAgent ?? null }).returning({ id: userSessions.id });
   const refreshToken = await addRefreshToken(deps, db, insertId(res), expiresAt);
   await db.update(users).set({ lastSignedIn: deps.now() }).where(eq(users.id, userId));
   return { accessToken: await accessToken(deps, publicId, userId), refreshToken, tokenType: "Bearer", expiresInSeconds: ACCESS_TTL_SECONDS };
@@ -86,7 +86,7 @@ async function register(deps: Deps, input: { username: string; password: string;
 async function createAccount(deps: Deps, reg: Registration, info: RequestInfo): Promise<Tokens> {
   try {
     return await deps.db.transaction(async (tx) => {
-      const userId = insertId(await tx.insert(users).values({ mobile: reg.mobile, email: reg.email, role: "INVESTOR" }));
+      const userId = insertId(await tx.insert(users).values({ mobile: reg.mobile, email: reg.email, role: "INVESTOR" }).returning({ id: users.id }));
       await tx.insert(userCredentials).values({ userId, username: reg.username, passwordHash: reg.passwordHash });
       await tx.insert(investorProfiles).values({ userId });
       await audit(tx, { userId, role: "INVESTOR" }, "REGISTERED", "users", userId, null, info);

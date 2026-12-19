@@ -35,6 +35,7 @@ Needs Node 22.5 or later.
 npm install
 cp .env.example .env
 npm run dev       # http://localhost:3000, health check at /api/health
+npm run dev:mock  # the same server with sample investors
 npm test
 npm run check     # type check
 ```
@@ -53,6 +54,47 @@ flutter run \
 On the Android emulator use `http://10.0.2.2:3000`. For Flutter web, add its address to `WEB_APP_ORIGINS`.
 Verification codes are printed in the server console; set `DEV_FIXED_OTP` to always get the same one.
 
+## Mock data or real data
+
+| Command | Database | What is in it |
+| --- | --- | --- |
+| `npm run dev:mock` | `.data/api-mock.sqlite`, or `MOCK_DATABASE_URL` | Sample investors, filled on first start (about a minute) |
+| `npm run dev` | `.data/api.sqlite`, or `DATABASE_URL` | Only what people enter. No sample records |
+
+To switch, stop one command and start the other. The code, tables, API and payloads are the same; only
+the database differs, so mock records cannot get into the real one. The mock code (`server/mock/`) is
+not part of the production build.
+
+Every mock password is `Surgam@Mock123` and every verification code is `123456`.
+
+| Username | Use it to test |
+| --- | --- |
+| `priya.nair` | Everything: holdings, family, goals, SIPs (active, paused, stopped, with a failed instalment), orders in every state, switches, nominees, bank accounts, a pending mandate, watchlist, advisor chat |
+| `rohan.nair` | Family view from the other side; ELSS units that are still locked in |
+| `anita.nair` | KYC done but nothing else: empty portfolio, no bank account, no mandate |
+| `new.investor` | KYC from the start |
+| `kyc.review` | KYC under review |
+| `kyc.rejected` | KYC rejected, and trying again |
+
+- **Pending orders.** Priya has one order waiting for payment and two being processed. The background
+  jobs finish them within seconds, as they would for real. `npm run dev:mock -- --hold` switches the
+  jobs off, so they stay as they are. New orders then stay in progress too.
+- **Fresh data.** Dates are counted back from the day the data was made. Run `npm run mock:reset` (with
+  the server stopped) to start again. It clears only the mock database.
+- **How it is made.** `seed.ts` moves a simulated clock through 39 months and calls the REST API as the
+  app does, then runs the normal jobs. Units use the fund's real NAV of that day when the NAV history
+  service answers, and made-up prices when it does not (the log says which funds).
+- **Made-up fund details.** AMFI does not publish expense ratio, riskometer, AUM, minimums, benchmark,
+  fund manager or exit load. Mock mode fills them for every fund with `details_source = 'MOCK'`. The
+  **numbers are not real**. Names and texts say "sample", but the API does not yet flag the numbers.
+- **MySQL.** Set `MOCK_DATABASE_URL` to a database whose name contains "mock", and create its tables
+  first by running `npm run db:migrate` with `DATABASE_URL` set to that address. Not tried on a real MySQL server yet.
+- **Not filled:** compliance alerts, partner payouts, and Hindi or Marathi content. No app screen reads
+  the first two.
+
+Both modes use the stand-in providers below in development. Real SMS, KYC, payments and orders need
+the provider contracts first.
+
 ## Mobile API (`server/api/`)
 
 Replies are `{ success, message, data, timestamp }`, or `{ success: false, error: { code, message }, timestamp }`.
@@ -62,6 +104,7 @@ Replies are `{ success, message, data, timestamp }`, or `{ success: false, error
 | `/auth` | `auth.ts`, `otp.ts` | Register, sign in, verification codes, token refresh, password reset |
 | `/mutual-funds` | `funds.ts`, `fundData.ts` | Browse, search, compare, details, NAV history, returns |
 | `/investors/me/watchlist` | `funds.ts` | Saved funds |
+| `/investors/me/risk-profile` | `riskProfile.ts` | Risk questionnaire, the resulting profile, and the model portfolio for each goal |
 | `/onboarding` | `kyc.ts` | KYC application, Aadhaar code, selfie, submission |
 | `/investors/me` | `investors.ts` | Profile, language and theme, bank accounts, mandates, nominees |
 | `/invest`, `/orders` | `orders.ts` | Order options, order code, lump sum, SIP, redemption, order status |
@@ -99,6 +142,46 @@ servers doing the same work.
 Fund returns are worked out from NAV history and kept in `scheme_returns`, 20 funds a minute at most.
 A new database takes about three hours to fill; until then a fund's returns are fetched when it is first viewed.
 
+## Fund scoring and the approved shelf
+
+Every fund is scored against the others in its category, from live data. The rules and weights are in
+`server/api/fundScore.ts`. A background job makes a new draft every week; only a person can sign one off.
+
+```bash
+npm run shelf -- score                                # score from live data now (about 3 minutes)
+npm run shelf -- facts facts.csv --as-of 2026-11-30   # load the numbers that have no live source
+npm run shelf -- approve 3 --by "Full Name"           # sign off draft 3; lasts three months
+npm run shelf -- show                                 # the shelf in use
+npm run shelf -- score tests/api/fund-sheet.tsv       # score a sheet instead (this one is a sample)
+```
+
+| Number | Source |
+| --- | --- |
+| Track record, consistency, Sortino, downside capture, information ratio | NAV history to the last complete month |
+| TER | AMFI, daily figures |
+| AUM | AMFI, average of the last published quarter |
+| Benchmark | `benchmark_index_values`, once it has three years of index values. Until then, index funds stand in |
+| Manager tenure, top-10 weight, credit quality, duration gap, style drift | `fund_facts`. **No free source**: load a sheet, or connect a data provider to the table |
+
+- **Missing numbers** are never guessed. The fund gets a provisional score over the factors it has, if they
+  make up at least half of the weight, and cannot go on the shelf. Until `fund_facts` is filled, no fund
+  can. Facts older than 120 days count as missing.
+- **A source that is down** stops the run. No draft is made from half the data, and the job tries again
+  within the hour.
+- **The facts sheet** is a CSV, or tab-separated text copied from a spreadsheet. Columns: `Fund name`,
+  `SEBI category`, `AMFI code` (the Regular Growth plan), `Mgr tenure` (years), `Top-10 weight` (%),
+  `Style drift` (Yes or No), and for debt funds `Credit quality` (% AAA or sovereign) and `Duration gap`
+  (years outside the range the category allows, 0 when inside). Other columns are ignored.
+- **Not scored:** hybrid, index and other funds, which have no factors, and from live data also sectoral and
+  thematic funds, which have no common benchmark.
+- **Track record** starts in April 2006 at the earliest, and at the merger for a fund that got a new code.
+- **Recommendations** must use `approvedShelf()` in `server/api/shelf.ts`. It is empty when no approval is
+  in force. Nothing calls it yet.
+- **In the app,** Profile > Fund scoring shows the newest run, from `GET /api/v1/fund-review`. This is
+  temporary and for development only: release builds hide it and a production server does not have the
+  address. It needs a staff sign-in before anybody else can use it.
+- The script uses the development database. Elsewhere, set the environment and run `npx tsx server/shelf.ts`.
+
 ## Environment
 
 | Name | Needed | Meaning |
@@ -114,6 +197,7 @@ A new database takes about three hours to fill; until then a fund's returns are 
 | `WEBHOOK_SECRET_<PROVIDER>` | Per provider | Turns on `/webhooks/<provider>` |
 | `WEB_APP_ORIGINS` | No | Extra CORS origins, comma separated |
 | `DEV_FIXED_OTP` | No | Six digits, never in production |
+| `MOCK_DATABASE_URL` | No | Database for `npm run dev:mock`. All its tables are cleared |
 | `INVESTOR_JWT_SECRET`, `SMS_PROVIDER` | Web app | Used by the tRPC API |
 
 If a required setting is missing, the server still starts, but `/api/v1` answers 503 and the log says what is missing.

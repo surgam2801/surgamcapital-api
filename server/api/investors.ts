@@ -3,8 +3,9 @@ import { Router } from "express";
 import { z } from "zod";
 import { bankAccounts, familyGroupMembers, investorProfiles, kycApplications, mandates, nominees, partnerProfiles, users } from "../../drizzle/schema";
 import { audit } from "./audit";
+import { capabilitiesOf } from "./capabilities";
 import { me, requireAuth, type Identity } from "./auth";
-import { encryptText, keyedHash, maskAccount, maskMobile, reference } from "./crypto";
+import { encryptText, keyedHash, maskAccount, maskMobile, maskPan, reference } from "./crypto";
 import { ageOn, isRealDate, istDate } from "./dates";
 import { affected, insertId, isDuplicate, type Conn } from "./db";
 import type { Deps } from "./deps";
@@ -76,7 +77,10 @@ const shortBank = (name: string) => name.replace(/ Bank$/i, "");
 export const bankLabel = (b: BankRow) => `${shortBank(b.bankName)} ${b.accountNumberMasked}`;
 const MANDATE_LABEL = { UPI_AUTOPAY: "UPI AutoPay", E_NACH: "eNACH" } as const;
 
-const bankView = (b: BankRow) => ({
+/** NOT_REQUIRED when the exchange does not need our accounts registered; otherwise SYNCED or PENDING. */
+const exchangeState = (deps: Deps, b: BankRow) => (!capabilitiesOf(deps).requiresClientProfile ? "NOT_REQUIRED" : b.exchangeSyncedAt ? "SYNCED" : "PENDING");
+
+const bankView = (deps: Deps, b: BankRow) => ({
   id: String(b.id),
   bankName: b.bankName,
   maskedAccount: b.accountNumberMasked,
@@ -84,6 +88,7 @@ const bankView = (b: BankRow) => ({
   accountType: b.accountType,
   verificationStatus: b.pennyDropStatus,
   isPrimary: b.isPrimary,
+  exchangeStatus: exchangeState(deps, b),
 });
 
 const bankInput = z.object({
@@ -99,7 +104,7 @@ async function addBank(deps: Deps, id: Identity, input: z.infer<typeof bankInput
   const accountHash = keyedHash(deps.config.hashKey, "bank", input.ifsc, input.accountNumber);
   const mine = eq(bankAccounts.investorId, id.investorId);
   const [existing] = await deps.db.select().from(bankAccounts).where(and(mine, eq(bankAccounts.accountHash, accountHash)));
-  if (existing?.pennyDropStatus === "VERIFIED") return bankView(existing);
+  if (existing?.pennyDropStatus === "VERIFIED") return bankView(deps, existing);
 
   const check = await deps.providers.bank.verifyAccount({ accountNumber: input.accountNumber, ifsc: input.ifsc, holderName: user.name ?? "" });
   const values = {
@@ -134,7 +139,7 @@ async function addBank(deps: Deps, id: Identity, input: z.infer<typeof bankInput
   });
   await audit(deps.db, id, "BANK_ACCOUNT_ADDED", "bank_accounts", accountId, { status: check.status });
   const [row] = await deps.db.select().from(bankAccounts).where(eq(bankAccounts.id, accountId));
-  return bankView(row);
+  return bankView(deps, row);
 }
 
 type MandateRow = typeof mandates.$inferSelect;
@@ -163,6 +168,7 @@ async function addMandate(deps: Deps, id: Identity, input: z.infer<typeof mandat
   if (!bank) throw notFound("That bank account");
   if (bank.pennyDropStatus !== "VERIFIED") throw new ApiError(409, "BANK_NOT_VERIFIED", "This bank account is not verified yet.");
   const type = input.type === "ENACH" ? "E_NACH" : "UPI_AUTOPAY";
+  if (!capabilitiesOf(deps).mandateTypes.includes(type)) throw invalid(`${MANDATE_LABEL[type]} is not available right now. ${type === "UPI_AUTOPAY" ? "Choose eNACH instead." : "Choose UPI AutoPay instead."}`);
   const result = await deps.providers.mandate.create({ reference: reference("SC-MND"), type, maxAmount: input.maxAmount });
   const mandateId = insertId(
     await deps.db.insert(mandates).values({
@@ -226,6 +232,8 @@ const nomineeInput = z.object({
         dateOfBirth: z.string().refine(isRealDate, "Enter the nominee's date of birth."),
         sharePct: z.number().gt(0, "Each nominee needs a share above 0%.").max(100),
         guardianName: z.string().trim().min(2).max(255).nullish(),
+        // Optional. Leave it out to keep the PAN already saved for the same person.
+        pan: z.string().trim().toUpperCase().regex(/^[A-Z]{5}[0-9]{4}[A-Z]$/, "Enter a valid PAN, for example ABCDE1234F.").nullish(),
       }),
     )
     .max(10, "You can add up to 10 nominees.")
@@ -237,7 +245,7 @@ export async function nomineeState(db: Conn, investorId: number) {
   const [p] = await db.select({ optOut: investorProfiles.nomineeOptOutAt }).from(investorProfiles).where(eq(investorProfiles.id, investorId));
   return {
     optedOut: p?.optOut != null,
-    nominees: rows.map((n) => ({ id: String(n.id), fullName: n.name, relationship: n.relationship, dateOfBirth: n.dateOfBirth, sharePct: Number(n.allocationPct), isMinor: n.isMinor, guardianName: n.guardianName })),
+    nominees: rows.map((n) => ({ id: String(n.id), fullName: n.name, relationship: n.relationship, dateOfBirth: n.dateOfBirth, sharePct: Number(n.allocationPct), isMinor: n.isMinor, guardianName: n.guardianName, panMasked: n.panMasked })),
   };
 }
 
@@ -245,11 +253,16 @@ async function saveNominees(deps: Deps, id: Identity, input: z.infer<typeof nomi
   if (input.optOut && input.nominees.length) throw invalid("Either add nominees or opt out, not both.");
   if (!input.optOut && !input.nominees.length) throw invalid("Add a nominee, or choose to opt out.");
   const today = istDate(deps.now());
+  const previous = await deps.db.select().from(nominees).where(and(eq(nominees.investorId, id.investorId), isNull(nominees.removedAt)));
+  const panContext = `nominee-pan:${id.investorId}`;
   const rows = input.nominees.map((n) => {
     if (n.dateOfBirth > today) throw invalid("A date of birth cannot be in the future.");
     const isMinor = ageOn(n.dateOfBirth, today) < 18;
     if (isMinor && !n.guardianName) throw invalid(`${n.fullName} is under 18 and needs a guardian.`);
-    return { investorId: id.investorId, name: n.fullName, relationship: n.relationship, dateOfBirth: n.dateOfBirth, allocationPct: n.sharePct.toFixed(2), isMinor, guardianName: isMinor ? n.guardianName! : null };
+    // A PAN that is not sent again stays with the same person (same name and date of birth).
+    const kept = n.pan ? undefined : previous.find((p) => p.name === n.fullName && p.dateOfBirth === n.dateOfBirth && p.panEncrypted);
+    const pan = n.pan ? { panEncrypted: encryptText(deps.config.encryptionKey, n.pan, panContext), panMasked: maskPan(n.pan) } : { panEncrypted: kept?.panEncrypted ?? null, panMasked: kept?.panMasked ?? null };
+    return { investorId: id.investorId, name: n.fullName, relationship: n.relationship, dateOfBirth: n.dateOfBirth, allocationPct: n.sharePct.toFixed(2), isMinor, guardianName: isMinor ? n.guardianName! : null, ...pan };
   });
   // Added up in hundredths, so 33.33 + 33.33 + 33.34 is exactly 100.
   if (rows.length && rows.reduce((sum, r) => sum + Math.round(Number(r.allocationPct) * 100), 0) !== 10_000) throw invalid("Nominee shares must add up to 100%.");
@@ -276,7 +289,7 @@ export function investorsRouter(deps: Deps): Router {
   }));
   r.get("/bank-accounts", handle(async (req) => {
     const rows = await deps.db.select().from(bankAccounts).where(eq(bankAccounts.investorId, me(req).investorId)).orderBy(desc(bankAccounts.isPrimary), bankAccounts.id);
-    return { items: rows.map(bankView) };
+    return { items: rows.map((b) => bankView(deps, b)) };
   }));
   r.post("/bank-accounts", handle((req) => addBank(deps, me(req), parse(bankInput, req.body)), 201));
   r.get("/mandates", handle(async (req) => {

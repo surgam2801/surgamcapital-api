@@ -93,6 +93,51 @@ export const investorProfiles = mysqlTable("investor_profiles", {
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 
+// What an exchange needs to know about the investor beyond KYC (occupation, income, address, FATCA answers).
+// Values are our own neutral codes; the exchange layer translates them. One row per investor.
+export const investorExchangeProfiles = mysqlTable("investor_exchange_profiles", {
+  id: int("id").autoincrement().primaryKey(),
+  investorId: int("investor_id").notNull().unique(),
+  occupation: mysqlEnum("occupation", ["BUSINESS", "SERVICE", "PROFESSIONAL", "AGRICULTURE", "RETIRED", "HOUSEWIFE", "STUDENT", "OTHER"]).notNull(),
+  incomeSlab: mysqlEnum("income_slab", ["BELOW_1_LAKH", "1_TO_5_LAKH", "5_TO_10_LAKH", "10_TO_25_LAKH", "25_LAKH_TO_1_CRORE", "ABOVE_1_CRORE"]).notNull(),
+  sourceOfWealth: mysqlEnum("source_of_wealth", ["SALARY", "BUSINESS_INCOME", "GIFT", "ANCESTRAL_PROPERTY", "RENTAL_INCOME", "PRIZE_MONEY", "ROYALTY", "OTHER"]).notNull(),
+  pepStatus: mysqlEnum("pep_status", ["NO", "YES", "RELATIVE"]).default("NO").notNull(),
+  birthPlace: varchar("birth_place", { length: 40 }).notNull(),
+  birthCountry: varchar("birth_country", { length: 2 }).default("IN").notNull(), // ISO code
+  taxResidencyCountry: varchar("tax_residency_country", { length: 2 }).default("IN").notNull(),
+  addressLine1: varchar("address_line_1", { length: 40 }).notNull(),
+  addressLine2: varchar("address_line_2", { length: 40 }),
+  addressLine3: varchar("address_line_3", { length: 40 }),
+  city: varchar("city", { length: 35 }).notNull(),
+  stateCode: varchar("state_code", { length: 2 }).notNull(), // exchange state codes, e.g. MA
+  pincode: varchar("pincode", { length: 6 }).notNull(),
+  country: varchar("country", { length: 2 }).default("IN").notNull(),
+  ckycNumber: varchar("ckyc_number", { length: 14 }),
+  fatcaConfirmedAt: timestamp("fatca_confirmed_at").notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
+});
+
+// Every call to the exchange: written before it is sent and completed when the reply (or the silence) is known.
+// Requests and replies are encrypted, and passwords and session tokens are removed before they get here.
+export const bseRequests = mysqlTable("bse_requests", {
+  id: int("id").autoincrement().primaryKey(),
+  correlationId: varchar("correlation_id", { length: 40 }).notNull().unique(),
+  service: varchar("service", { length: 32 }).notNull(),
+  operation: varchar("operation", { length: 64 }).notNull(),
+  reference: varchar("reference", { length: 64 }), // our order number, client code and so on
+  url: varchar("url", { length: 255 }).notNull(),
+  // SENT until the reply is known. UNKNOWN means we do not know whether BSE acted: look before sending again.
+  status: mysqlEnum("status", ["SENT", "OK", "FAILED", "UNKNOWN"]).default("SENT").notNull(),
+  httpStatus: int("http_status"),
+  requestEncrypted: text("request_encrypted").notNull(),
+  responseEncrypted: text("response_encrypted"),
+  error: varchar("error", { length: 255 }),
+  durationMs: int("duration_ms"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  completedAt: timestamp("completed_at"),
+}, (t) => [index("bse_requests_reference_idx").on(t.reference), index("bse_requests_status_idx").on(t.status)]);
+
 // ============================================================================
 // 2. COMPLIANCE, VERIFICATION & DPDP (ONB-04, ONB-08, FND-06, CMP-01)
 // ============================================================================
@@ -109,6 +154,8 @@ export const bankAccounts = mysqlTable("bank_accounts", {
   pennyDropStatus: mysqlEnum("penny_drop_status", ["PENDING", "VERIFIED", "FAILED", "MISMATCH"]).default("PENDING").notNull(),
   pennyDropNameMatchScore: decimal("penny_drop_name_match_score", { precision: 5, scale: 2 }),
   isPrimary: boolean("is_primary").default(true).notNull(),
+  // When this account was registered with the exchange. Empty until then.
+  exchangeSyncedAt: timestamp("exchange_synced_at"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 }, (t) => [uniqueIndex("bank_accounts_investor_hash_uq").on(t.investorId, t.accountHash)]);
 
@@ -122,6 +169,9 @@ export const nominees = mysqlTable("nominees", {
   isMinor: boolean("is_minor").default(false).notNull(),
   guardianName: varchar("guardian_name", { length: 255 }),
   guardianPanMasked: varchar("guardian_pan_masked", { length: 16 }),
+  // The nominee's own PAN is optional. Kept encrypted; only the masked form is ever shown.
+  panEncrypted: varchar("pan_encrypted", { length: 255 }),
+  panMasked: varchar("pan_masked", { length: 16 }),
   optOutSigned: boolean("opt_out_signed").default(false).notNull(),
   removedAt: timestamp("removed_at"), // replaced nominees are kept for the record
   createdAt: timestamp("created_at").defaultNow().notNull(),
@@ -130,13 +180,15 @@ export const nominees = mysqlTable("nominees", {
 export const riskProfiles = mysqlTable("risk_profiles", {
   id: int("id").autoincrement().primaryKey(),
   investorId: int("investor_id").notNull(),
-  score: int("score").notNull(), // 1 to 99 (Surgam Risk Number)
-  tier: mysqlEnum("tier", ["CONSERVATIVE", "MODERATE", "GROWTH", "AGGRESSIVE"]).notNull(),
-  responsesJson: json("responses_json").notNull(),
-  version: int("version").default(1).notNull(),
+  capacityScore: int("capacity_score").notNull(), // 6 to 24: the loss the finances can bear
+  toleranceScore: int("tolerance_score").notNull(), // 6 to 24: the loss the investor can stomach
+  score: int("score").notNull(), // the lower of the two; decides the tier
+  tier: mysqlEnum("tier", ["CONSERVATIVE", "MODERATE", "MODERATELY_AGGRESSIVE", "AGGRESSIVE"]).notNull(),
+  responsesJson: json("responses_json").notNull(), // the 12 answers, 1 to 4 each
+  version: int("version").default(1).notNull(), // of the questionnaire
   expiresAt: timestamp("expires_at").notNull(), // 12-month expiry (ONB-08)
   createdAt: timestamp("created_at").defaultNow().notNull(),
-});
+}, (t) => [index("risk_profiles_investor_idx").on(t.investorId)]); // every retake is kept; the newest counts
 
 export const dpdpConsentStore = mysqlTable("dpdp_consent_store", {
   id: int("id").autoincrement().primaryKey(),
@@ -277,6 +329,8 @@ export const orders = mysqlTable("orders", {
   basketId: int("basket_id"), // empty for orders created outside the app
   goalId: int("goal_id"),
   exchangeRefId: varchar("exchange_ref_id", { length: 64 }),
+  // Where the investor confirms this order with the fund house. Set while the exchange waits for it.
+  authUrl: varchar("auth_url", { length: 512 }),
   investorId: int("investor_id").notNull(),
   partnerId: int("partner_id"),
   folioId: int("folio_id"),
@@ -630,6 +684,42 @@ export const schemeRecommendations = mysqlTable("scheme_recommendations", {
   validTo: date("valid_to", { mode: "string" }),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 }, (t) => [index("scheme_recommendations_scheme_idx").on(t.schemeId)]);
+
+// One quarterly fund review. Approving it makes its shelf the only funds that may be recommended.
+export const shelfReviews = mysqlTable("shelf_reviews", {
+  id: int("id").autoincrement().primaryKey(),
+  sourceName: varchar("source_name", { length: 255 }).notNull(), // the file the numbers came from
+  status: mysqlEnum("status", ["DRAFT", "APPROVED"]).default("DRAFT").notNull(),
+  approvedBy: varchar("approved_by", { length: 255 }), // a name: staff have no sign-in yet
+  approvedAt: timestamp("approved_at"),
+  validTo: date("valid_to", { mode: "string" }),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+});
+
+// Every fund in a review, also those that failed, so a decision can be explained later.
+export const fundScores = mysqlTable("fund_scores", {
+  id: int("id").autoincrement().primaryKey(),
+  reviewId: int("review_id").notNull(),
+  amfiCode: varchar("amfi_code", { length: 32 }),
+  fundName: varchar("fund_name", { length: 255 }).notNull(),
+  category: varchar("category", { length: 64 }).notNull(),
+  model: mysqlEnum("model", ["EQUITY", "DEBT"]).notNull(),
+  measuresJson: json("measures_json").notNull(),
+  percentilesJson: json("percentiles_json").notNull(), // 100 is the best in the category
+  failuresJson: json("failures_json").notNull(),
+  score: decimal("score", { precision: 5, scale: 2 }), // 0 to 100; empty when a factor is missing
+  categoryRank: int("category_rank"), // among the funds that pass every filter
+  onShelf: boolean("on_shelf").default(false).notNull(),
+}, (t) => [index("fund_scores_review_idx").on(t.reviewId)]);
+
+// What no free source publishes: manager tenure, portfolio and style. Loaded from a sheet for now; a
+// data provider can fill the same table.
+export const fundFacts = mysqlTable("fund_facts", {
+  amfiCode: varchar("amfi_code", { length: 32 }).primaryKey(),
+  factsJson: json("facts_json").notNull(),
+  sourceName: varchar("source_name", { length: 255 }).notNull(),
+  asOf: date("as_of", { mode: "string" }).notNull(),
+});
 
 // Feeds "Advisor service share" on the fund page.
 export const schemeCommissionRates = mysqlTable("scheme_commission_rates", {

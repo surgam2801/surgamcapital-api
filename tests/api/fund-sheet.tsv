@@ -1,0 +1,12 @@
+Fund name	SEBI category	Track record (yrs)	AUM (₹ cr)	TER (%)	Mgr tenure (yrs)	Rolling consistency (% periods > cat. median)	Downside capture (%)	Sortino	Information ratio	Top-10 weight (%)
+Sample Large Cap Fund A	Large Cap	12.0	32,000	1.65%	6.0	72.0%	88.0%	1.35	0.45	52.0%
+Sample Large Cap Fund B	Large Cap	9.0	18,000	1.72%	3.0	61.0%	92.0%	1.18	0.30	55.0%
+Sample Large Cap Fund C	Large Cap	15.0	41,000	1.58%	1.5	66.0%	85.0%	1.25	0.38	49.0%
+Sample Large Cap Fund D	Large Cap	4.0	2,500	2.10%	4.0	55.0%	95.0%	1.05	0.12	60.0%
+Sample Flexi Cap Fund A	Flexi Cap	10.0	26,000	1.68%	7.0	78.0%	80.0%	1.52	0.62	45.0%
+Sample Flexi Cap Fund B	Flexi Cap	8.0	14,000	1.81%	5.0	64.0%	90.0%	1.30	0.40	48.0%
+Sample Flexi Cap Fund C	Flexi Cap	6.0	9,000	1.75%	2.5	70.0%	86.0%	1.41	0.51	42.0%
+Sample Flexi Cap Fund D	Flexi Cap	13.0	52,000	1.55%	9.0	58.0%	94.0%	1.20	0.25	58.0%
+Sample Mid Cap Fund A	Mid Cap	11.0	22,000	1.72%	5.0	75.0%	82.0%	1.48	0.58	38.0%
+Sample Mid Cap Fund B	Mid Cap	7.0	8,000	1.90%	3.0	62.0%	91.0%	1.22	0.33	41.0%
+Sample Mid Cap Fund C	Mid Cap	5.0	3,500	1.85%	1.0	68.0%	87.0%	1.36	0.47	35.0%

@@ -4,6 +4,7 @@ import { z } from "zod";
 import { mandates, payments, recurringPlans, schemes, sipInstalments } from "../../drizzle/schema";
 import { audit } from "./audit";
 import { me, requireAuth, type Identity } from "./auth";
+import { capabilitiesOf } from "./capabilities";
 import { addMonths, daysBetween, isRealDate, istDate, istMidnight, nextSipDate } from "./dates";
 import { affected, insertId, isDuplicate } from "./db";
 import type { Deps } from "./deps";
@@ -56,14 +57,14 @@ async function list(deps: Deps, id: Identity, status?: Plan["status"]) {
   const done = rows.length ? await deps.db.select().from(sipInstalments).where(inArray(sipInstalments.planId, rows.map((r) => r.plan.id))) : [];
   const items = rows.map((r) => view(r, done.filter((i) => i.planId === r.plan.id)));
   const running = items.filter((i) => i.status === "ACTIVE");
-  return { monthlyTotal: running.reduce((sum, i) => sum + i.amount, 0), runningCount: running.length, items: status ? items.filter((i) => i.status === status) : items };
+  return { monthlyTotal: running.reduce((sum, i) => sum + i.amount, 0), runningCount: running.length, capabilities: capabilitiesOf(deps).sip, items: status ? items.filter((i) => i.status === status) : items };
 }
 
 async function one(deps: Deps, id: Identity, planId: number) {
   const [row] = await load(deps, id.investorId, planId);
   if (!row) throw notFound("That SIP");
   const done = await deps.db.select().from(sipInstalments).where(eq(sipInstalments.planId, planId)).orderBy(desc(sipInstalments.dueOn));
-  return { ...view(row, done), instalments: done.map((i) => ({ number: i.instalmentNo, dueOn: i.dueOn, amount: Number(i.amount), status: i.status, failureReason: i.failureReason })) };
+  return { ...view(row, done), capabilities: capabilitiesOf(deps).sip, instalments: done.map((i) => ({ number: i.instalmentNo, dueOn: i.dueOn, amount: Number(i.amount), status: i.status, failureReason: i.failureReason })) };
 }
 
 async function change(deps: Deps, id: Identity, planId: number, action: string, from: Plan["status"][], set: (p: Plan) => Partial<Plan>) {
@@ -168,14 +169,18 @@ export function sipsRouter(deps: Deps): Router {
   r.post("/:id/pause", handle(async (req) => {
     const b = parse(pauseInput, req.body);
     const today = istDate(deps.now());
+    const can = capabilitiesOf(deps).sip;
+    if (b.until !== undefined && !can.pauseUntilDate) throw invalid("Choose how many instalments to skip.");
+    if (b.instalments !== undefined && !can.pauseByCount) throw invalid("Choose a restart date.");
     if ((b.until === undefined) === (b.instalments === undefined)) throw invalid("Choose a restart date or a number of instalments to skip.");
     if (b.until && (b.until <= today || b.until > addMonths(today, 12))) throw invalid("Choose a restart date within the next 12 months.");
     return change(deps, me(req), planId(req), "SIP_PAUSED", ["ACTIVE", "PAUSED"], (p) => ({ status: "PAUSED", pausedUntil: b.until ?? addMonths(istDate(p.nextRunDate), b.instalments!) }));
   }));
-  r.post("/:id/resume", handle(async (req) =>
+  r.post("/:id/resume", handle(async (req) => {
+    if (!capabilitiesOf(deps).sip.resume) throw new ApiError(409, "NOT_AVAILABLE", "A paused SIP restarts by itself. It cannot be restarted early.");
     // Restarts from the next date that is still ahead, never with a debit today.
-    change(deps, me(req), planId(req), "SIP_RESUMED", ["PAUSED"], (p) => ({ status: "ACTIVE", pausedUntil: null, nextRunDate: istMidnight(nextSipDate(p.executionDay, istDate(deps.now()))) })),
-  ));
+    return change(deps, me(req), planId(req), "SIP_RESUMED", ["PAUSED"], (p) => ({ status: "ACTIVE", pausedUntil: null, nextRunDate: istMidnight(nextSipDate(p.executionDay, istDate(deps.now()))) }));
+  }));
   r.post("/:id/stop", handle(async (req) => {
     const { reason } = parse(z.object({ reason: z.string().trim().max(255).optional() }), req.body);
     return change(deps, me(req), planId(req), "SIP_STOPPED", ["ACTIVE", "PAUSED"], () => ({ status: "STOPPED", stoppedAt: deps.now(), stopReason: reason ?? null, pausedUntil: null }));

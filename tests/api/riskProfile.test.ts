@@ -13,7 +13,7 @@ const PATH = "/investors/me/risk-profile";
 
 describe("scoring with the first version", () => {
   it("matches the sample client, and lets the lower total decide", () => {
-    expect(assess(V1, SAMPLE)).toEqual({ capacityScore: 15, toleranceScore: 9, score: 9, tier: "CONSERVATIVE" });
+    expect(assess(V1, SAMPLE)).toEqual({ capacityScore: 15, toleranceScore: 9, score: 9, tier: "CONSERVATIVE", composureScore: null, composure: null, sayDoGap: false });
     expect(modelPortfolio(V1, "CONSERVATIVE", 5)).toBe("RETIREE");
     // The other way round: willing to take risk, but unable to afford it.
     const eager = { ...all(4), age: 1, incomeStability: 1, dependants: 1, emergencyFund: 1, emiShare: 1, netWorthShare: 1 };

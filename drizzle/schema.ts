@@ -182,6 +182,7 @@ export const nominees = pgTable("nominees", {
 }, (t) => [index("nominees_investor_idx").on(t.investorId)]);
 
 export const riskProfilesTierEnum = pgEnum("risk_profiles_tier", ["CONSERVATIVE", "MODERATE", "MODERATELY_AGGRESSIVE", "AGGRESSIVE"]);
+export const riskProfilesComposureEnum = pgEnum("risk_profiles_composure", ["PASSED", "NOT_PASSED", "UNTESTED"]);
 export const riskProfiles = pgTable("risk_profiles", {
   id: integer("id").primaryKey().generatedByDefaultAsIdentity(),
   investorId: integer("investor_id").notNull(),
@@ -189,6 +190,10 @@ export const riskProfiles = pgTable("risk_profiles", {
   toleranceScore: integer("tolerance_score").notNull(), // the TOLERANCE section total: the loss the investor can stomach
   score: integer("score").notNull(), // the lower of the two; decides the tier
   tier: riskProfilesTierEnum("tier").notNull(),
+  // The COMPOSURE section, from version 2: what the investor has done, or would do, when prices fall.
+  composureScore: integer("composure_score"),
+  composure: riskProfilesComposureEnum("composure"), // PASSED, NOT_PASSED, or UNTESTED (no fall to judge by)
+  sayDoGap: boolean("say_do_gap").default(false).notNull(), // stated tolerance well above past behaviour: tier lowered, talk first
   responsesJson: jsonb("responses_json").notNull(), // question code -> number of the chosen answer, from 1
   version: integer("version").default(1).notNull(), // of the questionnaire; its rules explain this profile
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(), // 12-month expiry (ONB-08)
@@ -206,12 +211,14 @@ export const riskQuestionnaires = pgTable("risk_questionnaires", {
   status: riskQuestionnairesStatusEnum("status").default("DRAFT").notNull(),
   validMonths: integer("valid_months").notNull(), // how long a profile lasts before it must be retaken
   note: varchar("note", { length: 255 }), // what changed in this version
+  // The low and high return cases of a goal proposal are the expected return minus and plus this. Null: no proposals.
+  returnRangePct: numeric("return_range_pct", { precision: 4, scale: 2 }),
   approvedBy: varchar("approved_by", { length: 255 }),
   activatedAt: timestamp("activated_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 }, (t) => [uniqueIndex("risk_questionnaires_version_idx").on(t.version)]);
 
-export const riskQuestionsSectionEnum = pgEnum("risk_questions_section", ["CAPACITY", "TOLERANCE"]);
+export const riskQuestionsSectionEnum = pgEnum("risk_questions_section", ["CAPACITY", "TOLERANCE", "COMPOSURE"]);
 export const riskQuestions = pgTable("risk_questions", {
   id: integer("id").primaryKey().generatedByDefaultAsIdentity(),
   version: integer("version").notNull(),
@@ -219,6 +226,8 @@ export const riskQuestions = pgTable("risk_questions", {
   // CAPACITY: the loss the finances can bear. TOLERANCE: the loss the investor can stomach.
   section: riskQuestionsSectionEnum("section").notNull(),
   position: integer("position").notNull(), // order within the section
+  // COMPOSURE only: an answer below this many points means composure is not passed. Null: no minimum.
+  passMinPoints: integer("pass_min_points"),
   textEn: varchar("text_en", { length: 500 }).notNull(),
   textHi: varchar("text_hi", { length: 500 }), // English is shown when a translation is missing
   textMr: varchar("text_mr", { length: 500 }),
@@ -228,7 +237,7 @@ export const riskAnswerOptions = pgTable("risk_answer_options", {
   id: integer("id").primaryKey().generatedByDefaultAsIdentity(),
   questionId: integer("question_id").notNull(),
   number: integer("number").notNull(), // 1, 2, 3... in the order shown; the app sends this back
-  points: integer("points").notNull(), // higher means the investor can take more risk
+  points: integer("points").notNull(), // higher means the investor can take more risk; 0 in COMPOSURE means "nothing to judge by"
   textEn: varchar("text_en", { length: 255 }).notNull(),
   textHi: varchar("text_hi", { length: 255 }),
   textMr: varchar("text_mr", { length: 255 }),
@@ -254,7 +263,44 @@ export const riskModelPortfolios = pgTable("risk_model_portfolios", {
   fromYears: integer("from_years").notNull(),
   toYears: integer("to_years"), // exclusive; null for no upper limit
   portfolio: riskModelPortfoliosPortfolioEnum("portfolio").notNull(),
+  // Used instead when the investor has not passed composure. Null: the same portfolio either way.
+  withoutComposure: riskModelPortfoliosPortfolioEnum("without_composure"),
 }, (t) => [uniqueIndex("risk_model_portfolios_band_idx").on(t.version, t.tier, t.fromYears)]);
+
+/**
+ * What a goal proposal is built from, kept as data like the rest of the version. Illustrative starting
+ * points that the advisory and compliance leads confirm before activating the version.
+ */
+export const riskAssetReturns = pgTable("risk_asset_returns", {
+  id: integer("id").primaryKey().generatedByDefaultAsIdentity(),
+  version: integer("version").notNull(),
+  assetClass: varchar("asset_class", { length: 20 }).notNull(), // Equity, Hybrid, Debt, Cash-like
+  expectedReturnPct: numeric("expected_return_pct", { precision: 5, scale: 2 }).notNull(), // an assumption, never a promise
+}, (t) => [uniqueIndex("risk_asset_returns_class_idx").on(t.version, t.assetClass)]);
+
+/** The category mix of each model portfolio. A portfolio's weights add up to 100. */
+export const riskPortfolioLines = pgTable("risk_portfolio_lines", {
+  id: integer("id").primaryKey().generatedByDefaultAsIdentity(),
+  version: integer("version").notNull(),
+  portfolio: riskModelPortfoliosPortfolioEnum("portfolio").notNull(),
+  position: integer("position").notNull(), // order within the portfolio
+  category: varchar("category", { length: 60 }).notNull(), // SEBI category, such as Large Cap
+  assetClass: varchar("asset_class", { length: 20 }).notNull(),
+  weightPct: integer("weight_pct").notNull(),
+  highRisk: boolean("high_risk").default(false).notNull(), // its schemes usually carry a High or Very High riskometer
+  midSmall: boolean("mid_small").default(false).notNull(), // counts as mid or small cap
+}, (t) => [uniqueIndex("risk_portfolio_lines_position_idx").on(t.version, t.portfolio, t.position)]);
+
+/** The most of a portfolio that may sit in High or Very High risk categories, and in mid and small caps, by profile. */
+export const riskRiskometerLimitsTierEnum = pgEnum("risk_riskometer_limits_tier", ["CONSERVATIVE", "MODERATE", "MODERATELY_AGGRESSIVE", "AGGRESSIVE"]);
+export const riskRiskometerLimits = pgTable("risk_riskometer_limits", {
+  id: integer("id").primaryKey().generatedByDefaultAsIdentity(),
+  version: integer("version").notNull(),
+  tier: riskRiskometerLimitsTierEnum("tier").notNull(),
+  composurePassed: boolean("composure_passed").notNull(), // false covers composure not passed and untested
+  highRiskPct: integer("high_risk_pct").notNull(),
+  midSmallPct: integer("mid_small_pct").notNull(),
+}, (t) => [uniqueIndex("risk_riskometer_limits_idx").on(t.version, t.tier, t.composurePassed)]);
 
 export const dpdpConsentStore = pgTable("dpdp_consent_store", {
   id: integer("id").primaryKey().generatedByDefaultAsIdentity(),

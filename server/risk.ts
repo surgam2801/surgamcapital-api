@@ -7,22 +7,24 @@
 //   npm run risk -- check <version>                       what would stop a draft being activated
 //   npm run risk -- activate <version> --by "Full Name"   puts a draft in use; new profiles use it
 //   npm run risk -- delete <version>                      removes an unwanted draft
+//   npm run risk -- add-v2                                adds the behaviour-based version 2 as a draft
 // A version that has been in use is never edited or removed: saved profiles are explained by it.
 import "dotenv/config";
 import { loadConfig } from "./api/config";
 import { openDb } from "./api/db";
-import { activateVersion, activeRules, copyVersion, deleteDraft, loadRules, problems, sectionRange, SECTIONS, TIERS, versions, type Rules } from "./api/riskRules";
+import { PSYCHOMETRIC_VERSION } from "./api/riskQuestionnaireV2";
+import { activateVersion, activeRules, addDraft, ALL_SECTIONS, copyVersion, deleteDraft, loadRules, problems, sectionRange, TIERS, versions, type Rules } from "./api/riskRules";
 
-const USAGE = 'Use: list, show [version], copy [version], check <version>, activate <version> --by "Full Name", or delete <version>.';
+const USAGE = 'Use: list, show [version], copy [version], add-v2, check <version>, activate <version> --by "Full Name", or delete <version>.';
 const number = (s: string | undefined) => (/^\d{1,9}$/.test(s ?? "") ? Number(s) : undefined);
 
 function print(r: Rules) {
   console.log(`Version ${r.version} (${r.status.toLowerCase()})${r.note ? `: ${r.note}` : ""}. A profile lasts ${r.validMonths} months.`);
-  for (const section of SECTIONS) {
+  for (const section of ALL_SECTIONS.filter((s) => r.questions.some((q) => q.section === s))) {
     const [low, high] = sectionRange(r, section);
     console.log(`\n${section} (total ${low} to ${high})`);
     for (const q of r.questions.filter((x) => x.section === section)) {
-      console.log(`  ${q.position}. ${q.code}: ${q.text.en}${q.text.hi && q.text.mr ? "" : "  [translation missing]"}`);
+      console.log(`  ${q.position}. ${q.code}: ${q.text.en}${q.passMinPoints != null ? `  [pass: ${q.passMinPoints}+ pts]` : ""}${q.text.hi && q.text.mr ? "" : "  [translation missing]"}`);
       for (const o of q.options) console.log(`       ${o.number}) ${o.points} pts  ${o.text.en}${o.text.hi && o.text.mr ? "" : "  [translation missing]"}`);
     }
   }
@@ -31,7 +33,7 @@ function print(r: Rules) {
   console.log("\nModel portfolios by years left to the goal");
   for (const tier of TIERS) {
     const rows = r.portfolios.filter((p) => p.tier === tier).sort((a, b) => a.fromYears - b.fromYears);
-    console.log(`  ${tier.padEnd(22)} ${rows.map((p) => `${p.fromYears}${p.toYears === null ? "+" : `-${p.toYears}`}: ${p.portfolio}`).join(" | ")}`);
+    console.log(`  ${tier.padEnd(22)} ${rows.map((p) => `${p.fromYears}${p.toYears === null ? "+" : `-${p.toYears}`}: ${p.portfolio}${p.withoutComposure ? ` (else ${p.withoutComposure})` : ""}`).join(" | ")}`);
   }
 }
 
@@ -63,6 +65,10 @@ async function main([command, target, flag, value]: string[]) {
     } else if (command === "activate" && version && flag === "--by" && value) {
       await activateVersion(db, version, value, new Date());
       console.log(`Version ${version} is now in use. New profiles use it; saved profiles keep the version they were answered under.`);
+    } else if (command === "add-v2") {
+      await activeRules(db); // a new database gets version 1 first, so numbers stay in order
+      const made = await addDraft(db, PSYCHOMETRIC_VERSION);
+      console.log(`Added the behaviour-based questionnaire as draft version ${made}. Review it (npm run risk -- show ${made}), then: npm run risk -- activate ${made} --by "Full Name"`);
     } else if (command === "delete" && version) {
       await deleteDraft(db, version);
       console.log(`Deleted draft ${version}.`);

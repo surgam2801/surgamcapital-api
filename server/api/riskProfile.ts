@@ -13,7 +13,7 @@ import { me, requireAuth, type Identity } from "./auth";
 import { addMonths, istDate, istMidnight } from "./dates";
 import type { Deps } from "./deps";
 import { ApiError, handle, parse } from "./http";
-import { activeRules, assess, modelPortfolio, rulesOf, say, SECTIONS, tierFor, type Answers, type Language } from "./riskRules";
+import { activeRules, ALL_SECTIONS, assess, modelPortfolio, rulesOf, say, tierFor, type Answers, type Language } from "./riskRules";
 
 const langQuery = z.object({ lang: z.enum(["en", "hi", "mr"]).catch("en").default("en") });
 const input = z.object({
@@ -26,7 +26,8 @@ async function questions(deps: Deps, language: Language) {
   return {
     version: rules.version,
     validMonths: rules.validMonths,
-    sections: SECTIONS.map((code) => ({
+    // COMPOSURE is there from version 2; apps show whatever sections come back, in this order.
+    sections: ALL_SECTIONS.filter((code) => rules.questions.some((q) => q.section === code)).map((code) => ({
       code,
       questions: rules.questions
         .filter((q) => q.section === code)
@@ -46,13 +47,17 @@ async function current(deps: Deps, id: Identity) {
       tier: row.tier,
       capacity: { score: row.capacityScore, tier: tierFor(rules, row.capacityScore) },
       tolerance: { score: row.toleranceScore, tier: tierFor(rules, row.toleranceScore) },
+      // Null for profiles answered before version 2. sayDoGap: the tier was lowered one step because
+      // the stated tolerance ran well ahead of past behaviour; an advisor should talk to the investor.
+      composure: row.composure === null ? null : { score: row.composureScore, status: row.composure },
+      sayDoGap: row.sayDoGap,
       version: row.version,
       assessedAt: row.createdAt.toISOString(),
       validUntil: istDate(row.expiresAt),
       expired: row.expiresAt <= deps.now(),
       goals: goals.map((g) => {
         const years = Math.max(0, (g.targetYear ?? g.createdAt.getUTCFullYear() + g.years) - year);
-        return { goalId: String(g.id), name: g.name, years, modelPortfolio: modelPortfolio(rules, row.tier, years) };
+        return { goalId: String(g.id), name: g.name, years, modelPortfolio: modelPortfolio(rules, row.tier, years, row.composure) };
       }),
     },
   };

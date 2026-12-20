@@ -59,6 +59,32 @@ export async function pingBse(deps: Deps): Promise<void> {
   console.log(`[api/v1] BSE login ok, order session valid until ${r.expiresAt.toISOString()}`);
 }
 
+/**
+ * Runs `work` once, unless another server is running it. False when it was skipped. Errors are logged;
+ * with `rethrow` they are also thrown, so a caller that is watched (a Lambda on a schedule) shows as failed.
+ */
+export async function runLocked(deps: Deps, name: string, work: () => Promise<void>, lockMs = 10 * 60_000, rethrow = false): Promise<boolean> {
+  try {
+    if (!(await acquire(deps, name, lockMs))) return false;
+    await work();
+    await deps.db.update(jobLocks).set({ lockedUntil: new Date(deps.now().getTime() - 2000) }).where(eq(jobLocks.name, name));
+  } catch (err) {
+    console.error(`[api/v1] background work "${name}" failed: ${(err as Error).message}`);
+    if (rethrow) throw err;
+  }
+  return true;
+}
+
+/** The background work, by name. A server repeats each on a timer; on AWS a schedule calls the Lambda. */
+export const JOBS = {
+  main: { lockMs: 10 * 60_000, run: (deps: Deps) => runJobs(deps) },
+  returns: { lockMs: 10 * 60_000, run: (deps: Deps) => refreshReturns(deps) },
+  // A run can take many minutes; it only works once a week, so looking once an hour is enough.
+  "fund-scores": { lockMs: 60 * 60_000, run: (deps: Deps) => refreshLiveDraft(deps) },
+  "bse-ping": { lockMs: 10 * 60_000, run: (deps: Deps) => pingBse(deps) },
+} as const;
+export type JobName = keyof typeof JOBS;
+
 /** Runs `work` again and again, on one server at a time. Returns a function that stops it. */
 function repeat(deps: Deps, name: string, everyMs: number, work: () => Promise<void>, lockMs = 10 * 60_000): () => void {
   let running = false;
@@ -66,11 +92,7 @@ function repeat(deps: Deps, name: string, everyMs: number, work: () => Promise<v
     if (running) return;
     running = true;
     try {
-      if (!(await acquire(deps, name, lockMs))) return;
-      await work();
-      await deps.db.update(jobLocks).set({ lockedUntil: new Date(deps.now().getTime() - 2000) }).where(eq(jobLocks.name, name));
-    } catch (err) {
-      console.error(`[api/v1] background work "${name}" failed: ${(err as Error).message}`);
+      await runLocked(deps, name, work, lockMs);
     } finally {
       running = false;
     }

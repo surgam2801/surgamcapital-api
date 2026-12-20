@@ -2,7 +2,9 @@
 // What is data: the questions, their answers and points, the tier bands, the model portfolios and how
 // long a profile lasts. What stays here: the method. Each section's points are added up, and the lower
 // of the two totals decides the tier, because being able to afford a loss and being able to stomach
-// it are separate.
+// it are separate. From version 2 a third section, COMPOSURE, asks what the investor has actually done
+// when prices fell. Past behaviour counts for more than stated intentions: it can lower the tier (a
+// "say-do gap") and decides whether a goal may get the Growth portfolio.
 import { and, asc, desc, eq, inArray, max } from "drizzle-orm";
 import { riskAnswerOptions, riskModelPortfolios, riskQuestionnaires, riskQuestions, riskTierBands } from "../../drizzle/schema";
 import type { Conn, Db } from "./db";
@@ -14,11 +16,15 @@ export const TIERS = riskTierBands.tier.enumValues; // from the most careful up
 export type Tier = (typeof TIERS)[number];
 export type Portfolio = (typeof riskModelPortfolios.portfolio.enumValues)[number];
 export type Section = (typeof riskQuestions.section.enumValues)[number];
+/** The sections whose totals are banded into tiers. */
 export const SECTIONS: Section[] = ["CAPACITY", "TOLERANCE"];
+/** Every section, in the order they are asked. COMPOSURE is optional (version 1 has none). */
+export const ALL_SECTIONS: Section[] = ["CAPACITY", "TOLERANCE", "COMPOSURE"];
+export type Composure = "PASSED" | "NOT_PASSED" | "UNTESTED";
 export type Language = "en" | "hi" | "mr";
 
 export type Words = { en: string; hi: string | null; mr: string | null };
-export type Question = { code: string; section: Section; position: number; text: Words; options: { number: number; points: number; text: Words }[] };
+export type Question = { code: string; section: Section; position: number; passMinPoints?: number | null; text: Words; options: { number: number; points: number; text: Words }[] };
 export type Rules = {
   version: number;
   status: "DRAFT" | "ACTIVE" | "RETIRED";
@@ -26,7 +32,7 @@ export type Rules = {
   note: string | null;
   questions: Question[];
   bands: { tier: Tier; minScore: number; maxScore: number }[];
-  portfolios: { tier: Tier; fromYears: number; toYears: number | null; portfolio: Portfolio }[];
+  portfolios: { tier: Tier; fromYears: number; toYears: number | null; portfolio: Portfolio; withoutComposure?: Portfolio | null }[];
 };
 /** Question code to the number of the chosen answer. */
 export type Answers = Record<string, number>;
@@ -49,25 +55,51 @@ export function tierFor(rules: Rules, total: number): Tier {
   return band.tier;
 }
 
+export const hasComposure = (rules: Rules) => rules.questions.some((q) => q.section === "COMPOSURE");
+
+/**
+ * The highest tier that past behaviour supports. Someone who sold in a fall supports only the most
+ * careful tier; someone with no fall to judge by, one step up; someone who held through one, any tier.
+ */
+export const SUPPORTED_BY: Record<Composure, Tier> = { NOT_PASSED: "CONSERVATIVE", UNTESTED: "MODERATE", PASSED: "AGGRESSIVE" };
+
+/** How far the stated tolerance may run ahead of behaviour before the tier is lowered and flagged. */
+export const SAY_DO_STEPS = 2;
+
 /** Scores a full set of answers. Refuses a missing, unknown or extra answer. */
 export function assess(rules: Rules, answers: Answers) {
   const known = new Set(rules.questions.map((q) => q.code));
   const extra = Object.keys(answers).find((code) => !known.has(code));
   if (extra) throw invalid(`answers.${extra}: There is no such question.`);
-  const totals = { CAPACITY: 0, TOLERANCE: 0 };
+  const totals = { CAPACITY: 0, TOLERANCE: 0, COMPOSURE: 0 };
+  let untested = false;
+  let belowMinimum = false;
   for (const q of rules.questions) {
     const option = q.options.find((o) => o.number === answers[q.code]);
     if (!option) throw invalid(answers[q.code] === undefined ? "Answer every question to see your profile." : `answers.${q.code}: There is no such answer.`);
     totals[q.section] += option.points;
+    if (q.section === "COMPOSURE") {
+      if (option.points === 0) untested = true;
+      else if (q.passMinPoints != null && option.points < q.passMinPoints) belowMinimum = true;
+    }
   }
   const score = Math.min(totals.CAPACITY, totals.TOLERANCE);
-  return { capacityScore: totals.CAPACITY, toleranceScore: totals.TOLERANCE, score, tier: tierFor(rules, score) };
+  const base = { capacityScore: totals.CAPACITY, toleranceScore: totals.TOLERANCE, score, tier: tierFor(rules, score) };
+  if (!hasComposure(rules)) return { ...base, composureScore: null, composure: null, sayDoGap: false };
+
+  // Selling in a past fall outweighs having no history: it is evidence, the other is its absence.
+  const composure: Composure = belowMinimum ? "NOT_PASSED" : untested ? "UNTESTED" : "PASSED";
+  const stated = TIERS.indexOf(tierFor(rules, totals.TOLERANCE));
+  const sayDoGap = stated - TIERS.indexOf(SUPPORTED_BY[composure]) >= SAY_DO_STEPS;
+  const tier = sayDoGap ? TIERS[Math.max(0, TIERS.indexOf(base.tier) - 1)] : base.tier;
+  return { ...base, tier, composureScore: totals.COMPOSURE, composure, sayDoGap };
 }
 
-export function modelPortfolio(rules: Rules, tier: Tier, years: number): Portfolio {
+/** The model portfolio for a goal. Without passed composure a row may name a more careful one. */
+export function modelPortfolio(rules: Rules, tier: Tier, years: number, composure: Composure | null = null): Portfolio {
   const row = rules.portfolios.find((p) => p.tier === tier && years >= p.fromYears && (p.toYears === null || years < p.toYears));
   if (!row) throw new Error(`Risk questionnaire ${rules.version} has no model portfolio for ${tier} at ${years} years.`);
-  return row.portfolio;
+  return row.withoutComposure && composure !== "PASSED" ? row.withoutComposure : row.portfolio;
 }
 
 /** Everything that would make a version unusable. Empty means it may be activated. */
@@ -79,7 +111,14 @@ export function problems(rules: Rules): string[] {
     const positions = rules.questions.filter((q) => q.section === section).map((q) => q.position);
     if (new Set(positions).size !== positions.length) out.push(`Two ${section} questions have the same position.`);
   }
+  const composurePositions = rules.questions.filter((q) => q.section === "COMPOSURE").map((q) => q.position);
+  if (new Set(composurePositions).size !== composurePositions.length) out.push("Two COMPOSURE questions have the same position.");
+  if (!hasComposure(rules) && rules.portfolios.some((p) => p.withoutComposure)) out.push("Model portfolios name a portfolio for investors without composure, but there are no COMPOSURE questions.");
+  for (const q of rules.questions.filter((x) => x.section === "COMPOSURE")) {
+    if (q.passMinPoints != null && !q.options.some((o) => o.points >= q.passMinPoints!)) out.push(`Question ${q.code}: no answer reaches its pass minimum of ${q.passMinPoints}.`);
+  }
   for (const q of rules.questions) {
+    if (q.section !== "COMPOSURE" && q.passMinPoints != null) out.push(`Question ${q.code}: only COMPOSURE questions may have a pass minimum.`);
     if (!/^[a-z][A-Za-z0-9]{0,31}$/.test(q.code)) out.push(`Question code "${q.code}" must be letters and digits, starting with a small letter.`);
     if (!q.text.en.trim()) out.push(`Question ${q.code} has no English text.`);
     if (q.options.length < 2) out.push(`Question ${q.code} needs at least two answers.`);
@@ -135,18 +174,19 @@ export async function loadRules(db: Conn, version: number): Promise<Rules | null
     status: head.status,
     validMonths: head.validMonths,
     note: head.note,
-    // CAPACITY sorts before TOLERANCE; keep that order whatever the database's collation.
-    questions: SECTIONS.flatMap((s) =>
+    // Keep the order CAPACITY, TOLERANCE, COMPOSURE whatever the database's collation.
+    questions: ALL_SECTIONS.flatMap((s) =>
       qs.filter((q) => q.section === s).map((q) => ({
         code: q.code,
         section: q.section,
         position: q.position,
+        passMinPoints: q.passMinPoints,
         text: words(q),
         options: opts.filter((o) => o.questionId === q.id).map((o) => ({ number: o.number, points: o.points, text: words(o) })),
       })),
     ),
     bands: bands.map(({ tier, minScore, maxScore }) => ({ tier, minScore, maxScore })),
-    portfolios: portfolios.map(({ tier, fromYears, toYears, portfolio }) => ({ tier, fromYears, toYears, portfolio })),
+    portfolios: portfolios.map(({ tier, fromYears, toYears, portfolio, withoutComposure }) => ({ tier, fromYears, toYears, portfolio, withoutComposure })),
   };
 }
 
@@ -154,12 +194,12 @@ async function insertRules(tx: Conn, rules: Omit<Rules, "status">, status: Rules
   const { version } = rules;
   await tx.insert(riskQuestionnaires).values({ version, status, validMonths: rules.validMonths, note: rules.note, ...extra });
   for (const q of rules.questions) {
-    await tx.insert(riskQuestions).values({ version, code: q.code, section: q.section, position: q.position, textEn: q.text.en, textHi: q.text.hi, textMr: q.text.mr });
+    await tx.insert(riskQuestions).values({ version, code: q.code, section: q.section, position: q.position, passMinPoints: q.passMinPoints ?? null, textEn: q.text.en, textHi: q.text.hi, textMr: q.text.mr });
     const [{ id }] = await tx.select({ id: riskQuestions.id }).from(riskQuestions).where(and(eq(riskQuestions.version, version), eq(riskQuestions.code, q.code)));
     await tx.insert(riskAnswerOptions).values(q.options.map((o) => ({ questionId: id, number: o.number, points: o.points, textEn: o.text.en, textHi: o.text.hi, textMr: o.text.mr })));
   }
   await tx.insert(riskTierBands).values(rules.bands.map((b) => ({ version, ...b })));
-  await tx.insert(riskModelPortfolios).values(rules.portfolios.map((p) => ({ version, ...p })));
+  await tx.insert(riskModelPortfolios).values(rules.portfolios.map((p) => ({ version, ...p, withoutComposure: p.withoutComposure ?? null })));
 }
 
 /** The questionnaire in use. A database with none at all gets the first version. */
@@ -188,6 +228,16 @@ export async function rulesOf(db: Db, version: number): Promise<Rules> {
 
 export async function versions(db: Db) {
   return db.select().from(riskQuestionnaires).orderBy(desc(riskQuestionnaires.version));
+}
+
+/** Adds a version written in code (such as version 2) as a draft under the next free number. Returns that number. */
+export async function addDraft(db: Db, rules: Omit<Rules, "status" | "version">): Promise<number> {
+  return db.transaction(async (tx) => {
+    const [{ top }] = await tx.select({ top: max(riskQuestionnaires.version) }).from(riskQuestionnaires);
+    const version = (top ?? 0) + 1;
+    await insertRules(tx, { ...rules, version }, "DRAFT");
+    return version;
+  });
 }
 
 /** A new draft, copied from the given version or the active one. Returns its number. */

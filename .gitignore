@@ -6,3 +6,4 @@ dist/
 
 # Local data: AMFI cache, dev JSON store, dev JWT secret
 .data/
+.aws-build/

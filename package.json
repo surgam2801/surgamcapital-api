@@ -21,7 +21,8 @@
     "db:migrate": "drizzle-kit migrate",
     "db:up": "docker compose up -d --wait postgres",
     "db:down": "docker compose stop postgres",
-    "db:check": "drizzle-kit check"
+    "db:check": "drizzle-kit check",
+    "build:lambda": "node scripts/build-lambda.mjs"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.6.3",
@@ -34,10 +35,12 @@
     "jose": "6.1.0",
     "multer": "^2.5.0",
     "pg": "^8.23.1",
+    "serverless-http": "^3.2.0",
     "superjson": "^1.13.3",
     "zod": "^4.2.1"
   },
   "devDependencies": {
+    "@types/aws-lambda": "^8.10.165",
     "@types/cookie": "^0.6.0",
     "@types/express": "^4.17.25",
     "@types/multer": "^2.3.0",

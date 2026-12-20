@@ -38,6 +38,9 @@ importers:
       pg:
         specifier: ^8.23.1
         version: 8.23.1
+      serverless-http:
+        specifier: ^3.2.0
+        version: 3.2.0
       superjson:
         specifier: ^1.13.3
         version: 1.13.3
@@ -45,6 +48,9 @@ importers:
         specifier: ^4.2.1
         version: 4.6.7
     devDependencies:
+      '@types/aws-lambda':
+        specifier: ^8.10.165
+        version: 8.10.165
       '@types/cookie':
         specifier: ^0.6.0
         version: 0.6.0
@@ -815,6 +821,9 @@ packages:
     peerDependencies:
       typescript: '>=5.7.2'
 
+  '@types/aws-lambda@8.10.165':
+    resolution: {integrity: sha512-zV/gCSRMFsLEmU/IjbDSP62ASJYKQx2CGR1nuwUFJapA3kDYdB1xQ9JUkUDo+N0Mx9j69qTJK6i41ZpGvILvQQ==}
+
   '@types/body-parser@2.2.0':
     resolution: {integrity: sha512-2xqOfKcCjEVvPzOqRa3Db4+CzY45+urO0ib+EvtV5G8z2SRhjVsEI8C6fXZjd0gLEszk27Z3UTpSgTI5Nh5QTg==}
 
@@ -1478,6 +1487,10 @@ packages:
     resolution: {integrity: sha512-x0RTqQel6g5SY7Lg6ZreMmsOzncHFU7nhnRWkKgWuMTu5NN0DR5oruckMqRvacAN9d5w6ARnRBXl9xhDCgfMeA==}
     engines: {node: '>= 0.8.0'}
 
+  serverless-http@3.2.0:
+    resolution: {integrity: sha512-QvSyZXljRLIGqwcJ4xsKJXwkZnAVkse1OajepxfjkBXV0BMvRS5R546Z4kCBI8IygDzkQY0foNPC/rnipaE9pQ==}
+    engines: {node: '>=12.0'}
+
   setprototypeof@1.2.0:
     resolution: {integrity: sha512-E5LDX7Wrp85Kil5bhZv46j8jOeboKq5JMmYM3gVGdGH8xFpPWXUMsNrlODCrkoxMEeNi/XZIwuRvY4XNwYMJpw==}
 
@@ -2064,6 +2077,8 @@ snapshots:
   '@trpc/server@11.7.2(typescript@6.0.3)':
     dependencies:
       typescript: 6.0.3
+
+  '@types/aws-lambda@8.10.165': {}
 
   '@types/body-parser@2.2.0':
     dependencies:
@@ -2803,6 +2818,8 @@ snapshots:
       send: 0.19.2
     transitivePeerDependencies:
       - supports-color
+
+  serverless-http@3.2.0: {}
 
   setprototypeof@1.2.0: {}
 

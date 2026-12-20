@@ -1,0 +1,106 @@
+# Surgam Capital API on AWS Lambda (AWS SAM). Nothing here has been deployed: see infra/README.md.
+# Region: ap-south-1 (Mumbai), next to the planned RDS PostgreSQL. Build first: pnpm build:lambda
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: Surgam Capital API (REST /api/v1, tRPC /api/trpc) and its background jobs
+
+Parameters:
+  Stage:
+    Type: String
+    AllowedValues: [dev, prod]
+    Default: dev
+  SecretName:
+    Type: String
+    Description: Secrets Manager secret holding the API settings as JSON (DATABASE_URL, API_MASTER_SECRET, DISTRIBUTOR_NAME, DISTRIBUTOR_ARN, ...)
+    Default: surgam/dev/api
+  SubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: Private subnets that can reach RDS, with a NAT gateway for AMFI, BSE and other outside services
+  SecurityGroupIds:
+    Type: List<AWS::EC2::SecurityGroup::Id>
+    Description: Security group allowed into the RDS security group on port 5432
+  AllowedOrigins:
+    Type: CommaDelimitedList
+    Description: Web app origins allowed by CORS
+    Default: https://surgam2801.github.io
+
+Globals:
+  Function:
+    Runtime: nodejs22.x
+    Architectures: [arm64]
+    CodeUri: ../.aws-build
+    MemorySize: 1024
+    Tracing: Active
+    VpcConfig:
+      SubnetIds: !Ref SubnetIds
+      SecurityGroupIds: !Ref SecurityGroupIds
+    Environment:
+      Variables:
+        NODE_ENV: production
+        NODE_OPTIONS: --enable-source-maps
+        RUN_JOBS: "false" # the schedules below run the jobs, not a timer inside each container
+        DATABASE_POOL_MAX: "2" # one container serves one request at a time
+        DATABASE_URL: !Sub "{{resolve:secretsmanager:${SecretName}:SecretString:DATABASE_URL}}"
+        API_MASTER_SECRET: !Sub "{{resolve:secretsmanager:${SecretName}:SecretString:API_MASTER_SECRET}}"
+        DISTRIBUTOR_NAME: !Sub "{{resolve:secretsmanager:${SecretName}:SecretString:DISTRIBUTOR_NAME}}"
+        DISTRIBUTOR_ARN: !Sub "{{resolve:secretsmanager:${SecretName}:SecretString:DISTRIBUTOR_ARN}}"
+
+Resources:
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub surgam-api-${Stage}
+      Handler: lambda.http
+      Timeout: 29 # API Gateway's own limit
+      Events:
+        Http:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+
+  JobsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub surgam-jobs-${Stage}
+      Handler: lambda.jobs
+      Timeout: 900
+      ReservedConcurrentExecutions: 4
+      Events:
+        Main:
+          Type: ScheduleV2
+          Properties:
+            ScheduleExpression: rate(5 minutes)
+            Input: '{"job":"main"}'
+        Returns:
+          Type: ScheduleV2
+          Properties:
+            ScheduleExpression: rate(15 minutes)
+            Input: '{"job":"returns"}'
+        FundScores:
+          Type: ScheduleV2
+          Properties:
+            ScheduleExpression: rate(1 hour)
+            Input: '{"job":"fund-scores"}'
+        BsePing:
+          Type: ScheduleV2
+          Properties:
+            ScheduleExpression: rate(30 minutes)
+            Input: '{"job":"bse-ping"}'
+
+  HttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: $default
+      CorsConfiguration:
+        AllowOrigins: !Ref AllowedOrigins
+        AllowMethods: [GET, POST, PUT, DELETE, OPTIONS]
+        AllowHeaders: [authorization, content-type]
+        AllowCredentials: true
+
+Outputs:
+  ApiUrl:
+    Description: Base URL for the apps (VITE_API_BASE_URL on web, API_BASE_URL on mobile)
+    Value: !Sub "https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com"
+  JobsFunctionName:
+    Description: Invoke with {"job":"migrate"} after each deploy, before the new code takes traffic
+    Value: !Ref JobsFunction

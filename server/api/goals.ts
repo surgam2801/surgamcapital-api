@@ -1,7 +1,7 @@
-import { and, asc, eq, inArray, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
 import { Router } from "express";
 import { z } from "zod";
-import { goalPlanLines, investmentGoals, orderBaskets, orders, recurringPlans, schemes, transactions } from "../../drizzle/schema";
+import { goalPlanLines, investmentGoals, orderBaskets, orders, recurringPlans, riskProfiles, schemes, transactions } from "../../drizzle/schema";
 import { sipForTarget } from "../../shared/mf/calc";
 import { getScheme } from "../mf/amfi";
 import { me, requireAuth, type Identity } from "./auth";
@@ -9,7 +9,9 @@ import { istDate } from "./dates";
 import { insertId } from "./db";
 import type { Deps } from "./deps";
 import { assetClass } from "./fundData";
-import { handle, idParam, invalid, notFound, parse } from "./http";
+import { ApiError, handle, idParam, invalid, notFound, parse } from "./http";
+import { draftProposal } from "./proposal";
+import { modelPortfolio, rulesOf } from "./riskRules";
 import { loadHeld } from "./portfolio";
 import { round2 } from "./positions";
 import { instalmentAmount } from "./sips";
@@ -97,6 +99,36 @@ async function plan(deps: Deps, id: Identity, goalId: number) {
   );
 }
 
+/**
+ * The draft for a goal: model portfolio, category mix, SIP range and risk checks, from the investor's
+ * newest risk profile. It names no fund: the advisor picks those (see plan). Computed on each request,
+ * so it follows the goal, the money already saved and the profile.
+ */
+async function proposal(deps: Deps, id: Identity, goalId: number) {
+  const rows = await deps.db.select().from(investmentGoals).where(and(eq(investmentGoals.id, goalId), eq(investmentGoals.investorId, id.investorId)));
+  if (!rows.length) throw notFound("That goal");
+  const [profile] = await deps.db.select().from(riskProfiles).where(eq(riskProfiles.investorId, id.investorId)).orderBy(desc(riskProfiles.id)).limit(1);
+  if (!profile) throw new ApiError(409, "RISK_PROFILE_NEEDED", "Answer the risk questionnaire first, so we know which mix suits you.");
+  const [goal] = await views(deps, id, rows);
+  const rules = await rulesOf(deps.db, profile.version);
+  const years = Math.max(0, goal.targetYear - Number(istDate(deps.now()).slice(0, 4)));
+  const portfolio = modelPortfolio(rules, profile.tier, years, profile.composure);
+  const expired = profile.expiresAt <= deps.now();
+  return {
+    goalId: goal.id,
+    goalName: goal.name,
+    years,
+    targetAmount: goal.targetAmount,
+    savedAmount: goal.savedAmount,
+    tier: profile.tier,
+    composure: profile.composure,
+    ...draftProposal({ portfolio, tier: profile.tier, composure: profile.composure, years, targetAmount: goal.targetAmount, savedAmount: goal.savedAmount }),
+    // Why an advisor should speak to the investor before anything is bought.
+    talkFirst: [...(profile.sayDoGap ? ["SAY_DO_GAP"] : []), ...(expired ? ["PROFILE_EXPIRED"] : [])],
+    note: "A draft for discussion with your advisor, who picks the funds from Surgam's approved list. Expected returns are assumptions, not promises. Mutual fund investments are subject to market risks; read all scheme-related documents carefully.",
+  };
+}
+
 /** Removes the goal. Money invested for it stays invested, just no longer linked to a goal. */
 async function remove(deps: Deps, id: Identity, goalId: number) {
   const [goal] = await deps.db.select({ id: investmentGoals.id }).from(investmentGoals).where(and(eq(investmentGoals.id, goalId), eq(investmentGoals.investorId, id.investorId)));
@@ -116,5 +148,6 @@ export function goalsRouter(deps: Deps): Router {
   r.post("/", handle(async (req) => create(deps, me(req), parse(goalInput, req.body)), 201));
   r.delete("/:id", handle(async (req) => remove(deps, me(req), idParam(req, "That goal"))));
   r.get("/:id/plan", handle(async (req) => plan(deps, me(req), idParam(req, "That goal"))));
+  r.get("/:id/proposal", handle(async (req) => proposal(deps, me(req), idParam(req, "That goal"))));
   return r;
 }

@@ -4,6 +4,8 @@
 //
 // Only what the app has no screen for is written to the tables directly: the advisor's side,
 // family links, and switches reported by the registrar.
+import { PSYCHOMETRIC_VERSION } from "../api/riskQuestionnaireV2";
+import { activateVersion, activeRules, addDraft } from "../api/riskRules";
 import { and, eq } from "drizzle-orm";
 import {
   familyGroupMembers,
@@ -76,6 +78,10 @@ async function run(config: ApiConfig, db: Db, realNow: Date, log: (line: string)
   const world = newWorld(istMidnight(start));
   const deps: Deps = { config: { ...config, fixedOtp: MOCK_OTP }, db, now: () => world.now, providers: { ...createProviders(config), ...worldProviders(world) } };
   const stamp = () => backdate(db, since, world.now);
+
+  // The behaviour-based risk questionnaire (version 2), in use from the start.
+  await activeRules(db);
+  await activateVersion(db, await addDraft(db, PSYCHOMETRIC_VERSION), "Mock data", world.now);
 
   // --- Funds ------------------------------------------------------------------
   const all = await allSchemes();
@@ -159,7 +165,11 @@ async function run(config: ApiConfig, db: Db, realNow: Date, log: (line: string)
   priya(ago(4, 12), async (call) =>
     call("POST", "/investors/me/risk-profile", {
       version: (await call("GET", "/investors/me/risk-profile/questions")).version,
-      answers: { age: 3, incomeStability: 3, dependants: 3, emergencyFund: 3, emiShare: 3, netWorthShare: 3, experience: 3, marketFall: 3, tradeOff: 3, lossPeriod: 3, objective: 3, swings: 2 },
+      answers: {
+        ...{ age: 3, incomeStability: 3, dependants: 3, emergencyFund: 3, emiShare: 3, netWorthShare: 3 },
+        ...{ selfView: 3, sureOrChance: 3, coinToss: 3, yearRange: 3, regret: 2, objective: 3 },
+        ...{ sellPoint: 3, checkFrequency: 3, pastFall: 4, sipPause: 4, experience: 4 }, // held on in 2020: composure passed
+      },
     }),
   );
   priya(addDays(start, 10), (call) => buy(call, "LUMPSUM", [["elss", 50_000]])); // old enough to redeem now

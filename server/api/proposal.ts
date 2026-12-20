@@ -2,72 +2,35 @@
 // (with a low and a high case), and the risk limits it must stay within. No database access here, and
 // no fund is chosen: an advisor (an ARN/EUIN holder) picks the funds from the approved shelf.
 //
-// Numbers come from the "MFD Scoring Model v1" workbook (Model_Portfolios and SIP_Calculator sheets),
-// and the limits from the plan's "Riskometer limits by profile". They are illustrative starting points
-// that the advisory and compliance leads must confirm; change them here, with a test.
-import type { Composure, Portfolio, Tier } from "./riskRules";
-
-export type AssetClass = "Equity" | "Hybrid" | "Debt" | "Cash-like";
-
-/** Expected yearly returns by asset class: assumptions, never promises. */
-export const EXPECTED_RETURN_PCT: Record<AssetClass, number> = { Equity: 10, Hybrid: 8.5, Debt: 6.5, "Cash-like": 6 };
-
-/** The low and high cases are the expected return minus and plus this many points. */
-export const RETURN_RANGE_PCT = 2;
-
-type Line = { category: string; assetClass: AssetClass; weightPct: number };
-
-/** Categories whose schemes usually carry a High or Very High riskometer. */
-const HIGH_RISK = new Set(["Large Cap", "Flexi Cap", "Mid Cap", "Small Cap", "Balanced Advantage"]);
-const MID_SMALL = new Set(["Mid Cap", "Small Cap"]);
-
-export const MODEL_PORTFOLIOS: Record<Portfolio, Line[]> = {
-  GROWTH: [
-    { category: "Large Cap", assetClass: "Equity", weightPct: 30 },
-    { category: "Flexi Cap", assetClass: "Equity", weightPct: 30 },
-    { category: "Mid Cap", assetClass: "Equity", weightPct: 15 },
-    { category: "Small Cap", assetClass: "Equity", weightPct: 5 },
-    { category: "Short Duration", assetClass: "Debt", weightPct: 20 },
-  ],
-  GROWTH_LITE: [
-    { category: "Large Cap", assetClass: "Equity", weightPct: 25 },
-    { category: "Flexi Cap", assetClass: "Equity", weightPct: 25 },
-    { category: "Mid Cap", assetClass: "Equity", weightPct: 10 },
-    { category: "Balanced Advantage", assetClass: "Hybrid", weightPct: 15 },
-    { category: "Short Duration", assetClass: "Debt", weightPct: 25 },
-  ],
-  RETIREE: [
-    { category: "Large Cap", assetClass: "Equity", weightPct: 15 },
-    { category: "Balanced Advantage", assetClass: "Hybrid", weightPct: 25 },
-    { category: "Corporate Bond", assetClass: "Debt", weightPct: 30 },
-    { category: "Short Duration", assetClass: "Debt", weightPct: 30 },
-  ],
-  SHORT_TERM_GOAL: [
-    { category: "Liquid", assetClass: "Cash-like", weightPct: 30 },
-    { category: "Money Market", assetClass: "Cash-like", weightPct: 40 },
-    { category: "Arbitrage", assetClass: "Cash-like", weightPct: 30 },
-  ],
-};
+// The mixes, expected returns and limits are data in the risk_* tables, read as `ProposalRules` and
+// versioned with the questionnaire (see riskQuestionnaireV2.ts for the first set, taken from the
+// "MFD Scoring Model v1" workbook and the plan's "Riskometer limits by profile"). They are illustrative
+// starting points that the advisory and compliance leads must confirm before a version is activated.
+import type { Composure, Portfolio, ProposalRules, Tier } from "./riskRules";
 
 /** Most of a portfolio that may sit in High or Very High risk categories, and in mid and small caps. */
 export type Limits = { highRiskPct: number; midSmallPct: number };
 
-export function limitsFor(tier: Tier, composure: Composure | null): Limits {
-  switch (tier) {
-    case "CONSERVATIVE":
-      return { highRiskPct: 40, midSmallPct: 0 };
-    case "MODERATE":
-      // Profiles from before version 2 have no composure; they keep version 1's Growth for 7+ years.
-      return composure === "PASSED" || composure === null ? { highRiskPct: 80, midSmallPct: 20 } : { highRiskPct: 75, midSmallPct: 10 };
-    case "MODERATELY_AGGRESSIVE":
-      return { highRiskPct: 90, midSmallPct: 25 };
-    case "AGGRESSIVE":
-      return { highRiskPct: 100, midSmallPct: 35 };
-  }
+// Profiles from before version 2 have no composure; they keep version 1's Growth for 7+ years, so they
+// are held to the limits of an investor who passed.
+const passed = (composure: Composure | null) => composure === "PASSED" || composure === null;
+
+export function limitsFor(rules: ProposalRules, tier: Tier, composure: Composure | null): Limits {
+  const row = rules.limits.find((l) => l.tier === tier && l.composurePassed === passed(composure));
+  if (!row) throw new Error(`No riskometer limit for ${tier}.`);
+  return { highRiskPct: row.highRiskPct, midSmallPct: row.midSmallPct };
 }
 
-export const portfolioReturnPct = (portfolio: Portfolio) =>
-  Math.round(MODEL_PORTFOLIOS[portfolio].reduce((n, l) => n + (l.weightPct * EXPECTED_RETURN_PCT[l.assetClass]) / 100, 0) * 100) / 100;
+export const linesOf = (rules: ProposalRules, portfolio: Portfolio) => rules.lines.filter((l) => l.portfolio === portfolio);
+
+function returnOf(rules: ProposalRules, assetClass: string): number {
+  const r = rules.returns.find((x) => x.assetClass === assetClass);
+  if (!r) throw new Error(`No expected return for ${assetClass}.`);
+  return r.expectedReturnPct;
+}
+
+export const portfolioReturnPct = (rules: ProposalRules, portfolio: Portfolio) =>
+  Math.round(linesOf(rules, portfolio).reduce((n, l) => n + (l.weightPct * returnOf(rules, l.assetClass)) / 100, 0) * 100) / 100;
 
 /**
  * Monthly SIP, paid at the start of each month, that grows to `target` in `years`. The yearly rate is
@@ -81,9 +44,11 @@ export function monthlySip(target: number, yearlyPct: number, years: number): nu
   return r === 0 ? target / n : target / (((Math.pow(1 + r, n) - 1) / r) * (1 + r));
 }
 
-const to100 = (n: number) => Math.round(n / 100) * 100;
+// Rounded to the nearest ₹100, but never down to nothing when something is needed.
+const to100 = (n: number) => (n > 0 ? Math.max(100, Math.round(n / 100) * 100) : 0);
 
 export type ProposalInput = {
+  rules: ProposalRules;
   portfolio: Portfolio;
   tier: Tier;
   composure: Composure | null;
@@ -93,23 +58,29 @@ export type ProposalInput = {
 };
 
 export function draftProposal(p: ProposalInput) {
-  const expectedReturnPct = portfolioReturnPct(p.portfolio);
+  const expectedReturnPct = portfolioReturnPct(p.rules, p.portfolio);
+  const range = p.rules.rangePct;
   const shortfallAt = (pct: number) => Math.max(0, p.targetAmount - p.savedAmount * Math.pow(1 + Math.max(0, pct) / 100, p.years));
   const sipAt = (pct: number) => to100(monthlySip(shortfallAt(pct), pct, p.years));
   const sip = {
     // A lower return needs a larger SIP: "low" is the low-return case.
-    lowReturnCase: sipAt(expectedReturnPct - RETURN_RANGE_PCT),
+    lowReturnCase: sipAt(expectedReturnPct - range),
     expected: sipAt(expectedReturnPct),
-    highReturnCase: sipAt(expectedReturnPct + RETURN_RANGE_PCT),
+    highReturnCase: sipAt(expectedReturnPct + range),
   };
-  const lines = MODEL_PORTFOLIOS[p.portfolio].map((l) => ({
-    ...l,
-    expectedReturnPct: EXPECTED_RETURN_PCT[l.assetClass],
+  const lines = linesOf(p.rules, p.portfolio).map((l) => ({
+    category: l.category,
+    assetClass: l.assetClass,
+    weightPct: l.weightPct,
+    expectedReturnPct: returnOf(p.rules, l.assetClass),
     monthlySip: to100((sip.expected * l.weightPct) / 100),
   }));
-  const limits = limitsFor(p.tier, p.composure);
-  const highRiskPct = lines.filter((l) => HIGH_RISK.has(l.category)).reduce((n, l) => n + l.weightPct, 0);
-  const midSmallPct = lines.filter((l) => MID_SMALL.has(l.category)).reduce((n, l) => n + l.weightPct, 0);
+  // Rounding each line can leave the lines off the total by a few hundred: the biggest line takes the difference.
+  const drift = sip.expected - lines.reduce((n, l) => n + l.monthlySip, 0);
+  if (drift && lines.length) lines.reduce((a, b) => (b.weightPct > a.weightPct ? b : a)).monthlySip += drift;
+  const limits = limitsFor(p.rules, p.tier, p.composure);
+  const highRiskPct = linesOf(p.rules, p.portfolio).filter((l) => l.highRisk).reduce((n, l) => n + l.weightPct, 0);
+  const midSmallPct = linesOf(p.rules, p.portfolio).filter((l) => l.midSmall).reduce((n, l) => n + l.weightPct, 0);
   const checks = [
     { code: "HIGH_RISK_SHARE", passed: highRiskPct <= limits.highRiskPct, detail: `${highRiskPct}% in High or Very High risk categories; the limit for this profile is ${limits.highRiskPct}%.` },
     { code: "MID_SMALL_SHARE", passed: midSmallPct <= limits.midSmallPct, detail: `${midSmallPct}% in mid and small caps; the limit for this profile is ${limits.midSmallPct}%.` },

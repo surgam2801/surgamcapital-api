@@ -1,11 +1,13 @@
 // The behaviour-based questionnaire (version 2) and the goal proposal built from it.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { draftProposal, limitsFor, MODEL_PORTFOLIOS, monthlySip, portfolioReturnPct } from "../../server/api/proposal";
+import { draftProposal, limitsFor, linesOf, monthlySip, portfolioReturnPct } from "../../server/api/proposal";
+import { runLocked } from "../../server/api/jobs";
 import { PSYCHOMETRIC_VERSION } from "../../server/api/riskQuestionnaireV2";
-import { activateVersion, activeRules, addDraft, assess, modelPortfolio, problems, type Answers, type Rules } from "../../server/api/riskRules";
+import { activateVersion, activeRules, addDraft, assess, loadRules, modelPortfolio, problems, type Answers, type ProposalRules, type Rules } from "../../server/api/riskRules";
 import { signUp, startApi, type Harness } from "./harness";
 
 const V2: Rules = { ...PSYCHOMETRIC_VERSION, version: 2, status: "ACTIVE" };
+const P: ProposalRules = PSYCHOMETRIC_VERSION.proposal!;
 const CAPACITY = { age: 3, incomeStability: 3, dependants: 3, emergencyFund: 3, emiShare: 3, netWorthShare: 3 }; // 18
 const TOLERANCE = { selfView: 3, sureOrChance: 3, coinToss: 3, yearRange: 3, regret: 3, objective: 3 }; // 18
 const HELD = { sellPoint: 3, checkFrequency: 3, pastFall: 4, sipPause: 4, experience: 4 }; // held on in a fall
@@ -60,8 +62,8 @@ describe("version 2 of the questionnaire", () => {
 
 describe("the goal proposal", () => {
   it("has the workbook's weights and expected returns", () => {
-    for (const lines of Object.values(MODEL_PORTFOLIOS)) expect(lines.reduce((n, l) => n + l.weightPct, 0)).toBe(100);
-    expect([portfolioReturnPct("GROWTH"), portfolioReturnPct("GROWTH_LITE"), portfolioReturnPct("RETIREE"), portfolioReturnPct("SHORT_TERM_GOAL")]).toEqual([9.3, 8.9, 7.53, 6]);
+    for (const portfolio of ["GROWTH", "GROWTH_LITE", "RETIREE", "SHORT_TERM_GOAL"] as const) expect(linesOf(P, portfolio).reduce((n, l) => n + l.weightPct, 0)).toBe(100);
+    expect([portfolioReturnPct(P, "GROWTH"), portfolioReturnPct(P, "GROWTH_LITE"), portfolioReturnPct(P, "RETIREE"), portfolioReturnPct(P, "SHORT_TERM_GOAL")]).toEqual([9.3, 8.9, 7.53, 6]);
   });
 
   it("sizes the SIP as the workbook does", () => {
@@ -72,7 +74,7 @@ describe("the goal proposal", () => {
   });
 
   it("gives a SIP range, a category split and checks that pass for every portfolio it names", () => {
-    const p = draftProposal({ portfolio: "GROWTH", tier: "MODERATE", composure: "PASSED", years: 10, targetAmount: 2_000_000, savedAmount: 100_000 });
+    const p = draftProposal({ rules: P, portfolio: "GROWTH", tier: "MODERATE", composure: "PASSED", years: 10, targetAmount: 2_000_000, savedAmount: 100_000 });
     expect(p.sip.lowReturnCase).toBeGreaterThan(p.sip.expected);
     expect(p.sip.expected).toBeGreaterThan(p.sip.highReturnCase);
     expect(p.lines.map((l) => l.category)).toEqual(["Large Cap", "Flexi Cap", "Mid Cap", "Small Cap", "Short Duration"]);
@@ -81,19 +83,38 @@ describe("the goal proposal", () => {
       for (const composure of ["PASSED", "NOT_PASSED", "UNTESTED"] as const)
         for (const years of [1, 4, 6, 10]) {
           const portfolio = modelPortfolio(V2, tier, years, composure);
-          const d = draftProposal({ portfolio, tier, composure, years, targetAmount: 1_000_000, savedAmount: 0 });
+          const d = draftProposal({ rules: P, portfolio, tier, composure, years, targetAmount: 1_000_000, savedAmount: 0 });
           expect(d.checks.filter((c) => !c.passed), `${tier} ${composure} ${years}y ${portfolio}`).toEqual([]);
         }
   });
 
   it("fails the check when a portfolio is too risky for the profile", () => {
-    const d = draftProposal({ portfolio: "GROWTH", tier: "MODERATE", composure: "UNTESTED", years: 10, targetAmount: 1_000_000, savedAmount: 0 });
+    const d = draftProposal({ rules: P, portfolio: "GROWTH", tier: "MODERATE", composure: "UNTESTED", years: 10, targetAmount: 1_000_000, savedAmount: 0 });
     expect(d.checks.filter((c) => !c.passed).map((c) => c.code)).toEqual(["HIGH_RISK_SHARE", "MID_SMALL_SHARE"]);
-    expect(limitsFor("CONSERVATIVE", "PASSED")).toEqual({ highRiskPct: 40, midSmallPct: 0 });
+    expect(limitsFor(P, "CONSERVATIVE", "PASSED")).toEqual({ highRiskPct: 40, midSmallPct: 0 });
+  });
+
+  it("keeps the lines on the total, and never rounds a needed SIP down to nothing", () => {
+    const d = draftProposal({ rules: P, portfolio: "GROWTH", tier: "MODERATE", composure: "PASSED", years: 10, targetAmount: 2_000_000, savedAmount: 100_000 });
+    expect(d.lines.reduce((n, l) => n + l.monthlySip, 0)).toBe(d.sip.expected);
+    const tiny = draftProposal({ rules: P, portfolio: "RETIREE", tier: "CONSERVATIVE", composure: "PASSED", years: 5, targetAmount: 100_000, savedAmount: 69_500 });
+    expect(tiny.sip.expected).toBe(100);
+  });
+
+  it("refuses a version whose mixes or limits are incomplete", () => {
+    const bad = (change: (p: ProposalRules) => void) => {
+      const p: ProposalRules = JSON.parse(JSON.stringify(P));
+      change(p);
+      return problems({ ...V2, proposal: p });
+    };
+    expect(bad((p) => (p.lines.find((l) => l.portfolio === "GROWTH")!.weightPct = 31))).toEqual(["The weights of GROWTH must add up to 100."]);
+    expect(bad((p) => (p.returns = p.returns.filter((r) => r.assetClass !== "Debt")))).toHaveLength(4); // Short Duration in three portfolios, Corporate Bond in one
+    expect(bad((p) => (p.limits = p.limits.filter((l) => !(l.tier === "AGGRESSIVE" && l.composurePassed))))).toEqual(["There must be exactly one riskometer limit for AGGRESSIVE with composure passed."]);
+    expect(bad((p) => (p.lines.find((l) => l.category === "Mid Cap")!.highRisk = false)).length).toBeGreaterThan(0);
   });
 
   it("needs no SIP once savings already cover the goal", () => {
-    expect(draftProposal({ portfolio: "RETIREE", tier: "CONSERVATIVE", composure: "PASSED", years: 5, targetAmount: 100_000, savedAmount: 100_000 }).sip.expected).toBe(0);
+    expect(draftProposal({ rules: P, portfolio: "RETIREE", tier: "CONSERVATIVE", composure: "PASSED", years: 5, targetAmount: 100_000, savedAmount: 100_000 }).sip.expected).toBe(0);
   });
 });
 
@@ -115,6 +136,22 @@ describe("over the API", () => {
     const saved = await h.call("POST", PATH, { token, body: { version: 2, answers: answers({ pastFall: 2 }) } });
     expect(saved.status).toBe(201);
     expect(saved.body.data.profile).toMatchObject({ tier: "MODERATE", composure: { status: "NOT_PASSED", score: 13 }, sayDoGap: true });
+  });
+
+  it("lets a scheduled run fail loudly, while a server's own timer only logs", async () => {
+    const boom = async () => {
+      throw new Error("boom");
+    };
+    await expect(runLocked(h.deps, "t-quiet", boom)).resolves.toBe(true);
+    await expect(runLocked(h.deps, "t-loud", boom, 60_000, true)).rejects.toThrow("boom");
+  });
+
+  it("keeps the mixes and limits in the database with the version", async () => {
+    const stored = (await loadRules(h.deps.db, 2))!;
+    expect(stored.proposal).toMatchObject({ rangePct: 2 });
+    expect(stored.proposal!.lines).toHaveLength(P.lines.length);
+    expect(stored.proposal!.limits).toHaveLength(8);
+    expect(problems(stored)).toEqual([]);
   });
 
   it("drafts a proposal for a goal, and asks for a profile first", async () => {

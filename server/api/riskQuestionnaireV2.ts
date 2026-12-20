@@ -12,7 +12,7 @@
 // Composure lowers the tier when stated tolerance runs well ahead of behaviour, and only investors who
 // passed it get Growth where a more careful portfolio is named for the rest (see riskRules.ts).
 import { FIRST_VERSION } from "./riskQuestionnaireV1";
-import type { Question, Rules } from "./riskRules";
+import type { Question, Rules, Tier } from "./riskRules";
 
 type Words = [en: string, hi: string, mr: string];
 type Answer = [points: number, text: Words];
@@ -108,6 +108,24 @@ const portfolios = (fiveToSeven: [Portfolio, Portfolio | null], sevenPlus: [Port
 type Portfolio = Rules["portfolios"][number]["portfolio"];
 const GATED: [Portfolio, Portfolio] = ["GROWTH", "GROWTH_LITE"];
 
+type Line = [category: string, assetClass: string, weightPct: number, flags?: "high" | "midSmall"];
+// From the "MFD Scoring Model v1" workbook (Model_Portfolios). "high": its schemes usually carry a High or
+// Very High riskometer; "midSmall": also a mid or small cap category.
+const MIX: Record<Portfolio, Line[]> = {
+  GROWTH: [["Large Cap", "Equity", 30, "high"], ["Flexi Cap", "Equity", 30, "high"], ["Mid Cap", "Equity", 15, "midSmall"], ["Small Cap", "Equity", 5, "midSmall"], ["Short Duration", "Debt", 20]],
+  GROWTH_LITE: [["Large Cap", "Equity", 25, "high"], ["Flexi Cap", "Equity", 25, "high"], ["Mid Cap", "Equity", 10, "midSmall"], ["Balanced Advantage", "Hybrid", 15, "high"], ["Short Duration", "Debt", 25]],
+  RETIREE: [["Large Cap", "Equity", 15, "high"], ["Balanced Advantage", "Hybrid", 25, "high"], ["Corporate Bond", "Debt", 30], ["Short Duration", "Debt", 30]],
+  SHORT_TERM_GOAL: [["Liquid", "Cash-like", 30], ["Money Market", "Cash-like", 40], ["Arbitrage", "Cash-like", 30]],
+};
+// Riskometer limits by profile, [High or Very High share, mid and small cap share], from the plan.
+// Moderate investors who have not passed composure get the tighter pair.
+const LIMITS: [Tier, boolean, number, number][] = [
+  ["CONSERVATIVE", true, 40, 0], ["CONSERVATIVE", false, 40, 0],
+  ["MODERATE", true, 80, 20], ["MODERATE", false, 75, 10],
+  ["MODERATELY_AGGRESSIVE", true, 90, 25], ["MODERATELY_AGGRESSIVE", false, 90, 25],
+  ["AGGRESSIVE", true, 100, 35], ["AGGRESSIVE", false, 100, 35],
+];
+
 export const PSYCHOMETRIC_VERSION: Omit<Rules, "status" | "version"> = {
   validMonths: 12,
   note: "Behaviour-based: adds COMPOSURE (past behaviour in falls) and rupee-choice tolerance questions",
@@ -139,4 +157,13 @@ export const PSYCHOMETRIC_VERSION: Omit<Rules, "status" | "version"> = {
       ["AGGRESSIVE", portfolios(GATED, ["GROWTH", null])],
     ] as const
   ).flatMap(([tier, rows]) => rows.map(([fromYears, toYears, [portfolio, withoutComposure]]) => ({ tier, fromYears, toYears, portfolio, withoutComposure }))),
+  proposal: {
+    rangePct: 2, // the low and high return cases are the expected return minus and plus 2 points
+    // Assumptions, never promises.
+    returns: [["Equity", 10], ["Hybrid", 8.5], ["Debt", 6.5], ["Cash-like", 6]].map(([assetClass, expectedReturnPct]) => ({ assetClass: assetClass as string, expectedReturnPct: expectedReturnPct as number })),
+    lines: (Object.entries(MIX) as [Portfolio, Line[]][]).flatMap(([portfolio, lines]) =>
+      lines.map(([category, assetClass, weightPct, flags]) => ({ portfolio, category, assetClass, weightPct, highRisk: !!flags, midSmall: flags === "midSmall" })),
+    ),
+    limits: LIMITS.map(([tier, composurePassed, highRiskPct, midSmallPct]) => ({ tier, composurePassed, highRiskPct, midSmallPct })),
+  },
 };

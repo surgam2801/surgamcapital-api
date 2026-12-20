@@ -59,14 +59,18 @@ export async function pingBse(deps: Deps): Promise<void> {
   console.log(`[api/v1] BSE login ok, order session valid until ${r.expiresAt.toISOString()}`);
 }
 
-/** Runs `work` once, unless another server is running it. False when it was skipped. Errors are logged. */
-export async function runLocked(deps: Deps, name: string, work: () => Promise<void>, lockMs = 10 * 60_000): Promise<boolean> {
+/**
+ * Runs `work` once, unless another server is running it. False when it was skipped. Errors are logged;
+ * with `rethrow` they are also thrown, so a caller that is watched (a Lambda on a schedule) shows as failed.
+ */
+export async function runLocked(deps: Deps, name: string, work: () => Promise<void>, lockMs = 10 * 60_000, rethrow = false): Promise<boolean> {
   try {
     if (!(await acquire(deps, name, lockMs))) return false;
     await work();
     await deps.db.update(jobLocks).set({ lockedUntil: new Date(deps.now().getTime() - 2000) }).where(eq(jobLocks.name, name));
   } catch (err) {
     console.error(`[api/v1] background work "${name}" failed: ${(err as Error).message}`);
+    if (rethrow) throw err;
   }
   return true;
 }

@@ -6,7 +6,7 @@
 // when prices fell. Past behaviour counts for more than stated intentions: it can lower the tier (a
 // "say-do gap") and decides whether a goal may get the Growth portfolio.
 import { and, asc, desc, eq, inArray, max } from "drizzle-orm";
-import { riskAnswerOptions, riskModelPortfolios, riskQuestionnaires, riskQuestions, riskTierBands } from "../../drizzle/schema";
+import { riskAnswerOptions, riskAssetReturns, riskModelPortfolios, riskPortfolioLines, riskQuestionnaires, riskQuestions, riskRiskometerLimits, riskTierBands } from "../../drizzle/schema";
 import type { Conn, Db } from "./db";
 import { isDuplicate } from "./db";
 import { ApiError, invalid } from "./http";
@@ -25,6 +25,13 @@ export type Language = "en" | "hi" | "mr";
 
 export type Words = { en: string; hi: string | null; mr: string | null };
 export type Question = { code: string; section: Section; position: number; passMinPoints?: number | null; text: Words; options: { number: number; points: number; text: Words }[] };
+/** What a goal proposal is built from (see proposal.ts). Absent on versions from before proposals. */
+export type ProposalRules = {
+  rangePct: number; // the low and high return cases are the expected return minus and plus this
+  returns: { assetClass: string; expectedReturnPct: number }[];
+  lines: { portfolio: Portfolio; category: string; assetClass: string; weightPct: number; highRisk: boolean; midSmall: boolean }[];
+  limits: { tier: Tier; composurePassed: boolean; highRiskPct: number; midSmallPct: number }[];
+};
 export type Rules = {
   version: number;
   status: "DRAFT" | "ACTIVE" | "RETIRED";
@@ -33,6 +40,7 @@ export type Rules = {
   questions: Question[];
   bands: { tier: Tier; minScore: number; maxScore: number }[];
   portfolios: { tier: Tier; fromYears: number; toYears: number | null; portfolio: Portfolio; withoutComposure?: Portfolio | null }[];
+  proposal?: ProposalRules | null;
 };
 /** Question code to the number of the chosen answer. */
 export type Answers = Record<string, number>;
@@ -155,6 +163,37 @@ export function problems(rules: Rules): string[] {
       else if (!last && (r.toYears! <= r.fromYears || rows[i + 1].fromYears !== r.toYears)) out.push(`${tier}: the row from ${r.fromYears} years must end where the next one starts.`);
     });
   }
+  if (rules.proposal) out.push(...proposalProblems(rules, rules.proposal));
+  return out;
+}
+
+function proposalProblems(rules: Rules, p: ProposalRules): string[] {
+  const out: string[] = [];
+  if (!(p.rangePct >= 0 && p.rangePct <= 10)) out.push("The return range must be 0 to 10 points.");
+  const classes = new Set<string>();
+  for (const r of p.returns) {
+    if (classes.has(r.assetClass)) out.push(`Asset class ${r.assetClass} has two expected returns.`);
+    classes.add(r.assetClass);
+    if (!(r.expectedReturnPct >= 0 && r.expectedReturnPct <= 30)) out.push(`The expected return of ${r.assetClass} must be 0 to 30%.`);
+  }
+  const used = new Set(rules.portfolios.flatMap((x) => [x.portfolio, x.withoutComposure]).filter((x): x is Portfolio => !!x));
+  for (const portfolio of used) {
+    const lines = p.lines.filter((l) => l.portfolio === portfolio);
+    if (!lines.length) out.push(`Model portfolio ${portfolio} has no category mix.`);
+    if (lines.reduce((n, l) => n + l.weightPct, 0) !== 100) out.push(`The weights of ${portfolio} must add up to 100.`);
+    for (const l of lines) {
+      if (!Number.isInteger(l.weightPct) || l.weightPct < 1 || l.weightPct > 100) out.push(`${portfolio}, ${l.category}: the weight must be a whole number from 1 to 100.`);
+      if (!classes.has(l.assetClass)) out.push(`${portfolio}, ${l.category}: asset class ${l.assetClass} has no expected return.`);
+      if (l.midSmall && !l.highRisk) out.push(`${portfolio}, ${l.category}: a mid or small cap category also counts as High risk.`);
+    }
+  }
+  for (const tier of TIERS) {
+    for (const composurePassed of [true, false]) {
+      const rows = p.limits.filter((l) => l.tier === tier && l.composurePassed === composurePassed);
+      if (rows.length !== 1) out.push(`There must be exactly one riskometer limit for ${tier} with composure ${composurePassed ? "passed" : "not passed"}.`);
+      else if (rows[0].midSmallPct > rows[0].highRiskPct || rows[0].highRiskPct > 100 || rows[0].midSmallPct < 0) out.push(`${tier}: mid and small caps cannot exceed the High risk share, and the High risk share cannot exceed 100%.`);
+    }
+  }
   return out;
 }
 
@@ -168,6 +207,9 @@ export async function loadRules(db: Conn, version: number): Promise<Rules | null
   const opts = qs.length ? await db.select().from(riskAnswerOptions).where(inArray(riskAnswerOptions.questionId, qs.map((q) => q.id))).orderBy(asc(riskAnswerOptions.number)) : [];
   const bands = await db.select().from(riskTierBands).where(eq(riskTierBands.version, version));
   const portfolios = await db.select().from(riskModelPortfolios).where(eq(riskModelPortfolios.version, version)).orderBy(asc(riskModelPortfolios.fromYears));
+  const returns = await db.select().from(riskAssetReturns).where(eq(riskAssetReturns.version, version));
+  const lines = await db.select().from(riskPortfolioLines).where(eq(riskPortfolioLines.version, version)).orderBy(asc(riskPortfolioLines.portfolio), asc(riskPortfolioLines.position));
+  const limits = await db.select().from(riskRiskometerLimits).where(eq(riskRiskometerLimits.version, version));
   const words = (r: { textEn: string; textHi: string | null; textMr: string | null }): Words => ({ en: r.textEn, hi: r.textHi, mr: r.textMr });
   return {
     version,
@@ -187,12 +229,21 @@ export async function loadRules(db: Conn, version: number): Promise<Rules | null
     ),
     bands: bands.map(({ tier, minScore, maxScore }) => ({ tier, minScore, maxScore })),
     portfolios: portfolios.map(({ tier, fromYears, toYears, portfolio, withoutComposure }) => ({ tier, fromYears, toYears, portfolio, withoutComposure })),
+    proposal:
+      head.returnRangePct === null
+        ? null
+        : {
+            rangePct: Number(head.returnRangePct),
+            returns: returns.map((r) => ({ assetClass: r.assetClass, expectedReturnPct: Number(r.expectedReturnPct) })),
+            lines: lines.map(({ portfolio, category, assetClass, weightPct, highRisk, midSmall }) => ({ portfolio, category, assetClass, weightPct, highRisk, midSmall })),
+            limits: limits.map(({ tier, composurePassed, highRiskPct, midSmallPct }) => ({ tier, composurePassed, highRiskPct, midSmallPct })),
+          },
   };
 }
 
 async function insertRules(tx: Conn, rules: Omit<Rules, "status">, status: Rules["status"], extra: { approvedBy?: string; activatedAt?: Date } = {}) {
   const { version } = rules;
-  await tx.insert(riskQuestionnaires).values({ version, status, validMonths: rules.validMonths, note: rules.note, ...extra });
+  await tx.insert(riskQuestionnaires).values({ version, status, validMonths: rules.validMonths, note: rules.note, returnRangePct: rules.proposal ? String(rules.proposal.rangePct) : null, ...extra });
   for (const q of rules.questions) {
     await tx.insert(riskQuestions).values({ version, code: q.code, section: q.section, position: q.position, passMinPoints: q.passMinPoints ?? null, textEn: q.text.en, textHi: q.text.hi, textMr: q.text.mr });
     const [{ id }] = await tx.select({ id: riskQuestions.id }).from(riskQuestions).where(and(eq(riskQuestions.version, version), eq(riskQuestions.code, q.code)));
@@ -200,6 +251,13 @@ async function insertRules(tx: Conn, rules: Omit<Rules, "status">, status: Rules
   }
   await tx.insert(riskTierBands).values(rules.bands.map((b) => ({ version, ...b })));
   await tx.insert(riskModelPortfolios).values(rules.portfolios.map((p) => ({ version, ...p, withoutComposure: p.withoutComposure ?? null })));
+  const pr = rules.proposal;
+  if (pr?.returns.length) await tx.insert(riskAssetReturns).values(pr.returns.map((r) => ({ version, assetClass: r.assetClass, expectedReturnPct: String(r.expectedReturnPct) })));
+  if (pr?.lines.length) {
+    const seen: Record<string, number> = {};
+    await tx.insert(riskPortfolioLines).values(pr.lines.map((l) => ({ version, ...l, position: (seen[l.portfolio] = (seen[l.portfolio] ?? 0) + 1) })));
+  }
+  if (pr?.limits.length) await tx.insert(riskRiskometerLimits).values(pr.limits.map((l) => ({ version, ...l })));
 }
 
 /** The questionnaire in use. A database with none at all gets the first version. */
@@ -274,6 +332,6 @@ export async function deleteDraft(db: Db, version: number): Promise<void> {
   await db.transaction(async (tx) => {
     const ids = (await tx.select({ id: riskQuestions.id }).from(riskQuestions).where(eq(riskQuestions.version, version))).map((q) => q.id);
     if (ids.length) await tx.delete(riskAnswerOptions).where(inArray(riskAnswerOptions.questionId, ids));
-    for (const t of [riskQuestions, riskTierBands, riskModelPortfolios, riskQuestionnaires] as const) await tx.delete(t).where(eq(t.version, version));
+    for (const t of [riskQuestions, riskTierBands, riskModelPortfolios, riskAssetReturns, riskPortfolioLines, riskRiskometerLimits, riskQuestionnaires] as const) await tx.delete(t).where(eq(t.version, version));
   });
 }

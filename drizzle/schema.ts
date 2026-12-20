@@ -211,6 +211,8 @@ export const riskQuestionnaires = pgTable("risk_questionnaires", {
   status: riskQuestionnairesStatusEnum("status").default("DRAFT").notNull(),
   validMonths: integer("valid_months").notNull(), // how long a profile lasts before it must be retaken
   note: varchar("note", { length: 255 }), // what changed in this version
+  // The low and high return cases of a goal proposal are the expected return minus and plus this. Null: no proposals.
+  returnRangePct: numeric("return_range_pct", { precision: 4, scale: 2 }),
   approvedBy: varchar("approved_by", { length: 255 }),
   activatedAt: timestamp("activated_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
@@ -264,6 +266,41 @@ export const riskModelPortfolios = pgTable("risk_model_portfolios", {
   // Used instead when the investor has not passed composure. Null: the same portfolio either way.
   withoutComposure: riskModelPortfoliosPortfolioEnum("without_composure"),
 }, (t) => [uniqueIndex("risk_model_portfolios_band_idx").on(t.version, t.tier, t.fromYears)]);
+
+/**
+ * What a goal proposal is built from, kept as data like the rest of the version. Illustrative starting
+ * points that the advisory and compliance leads confirm before activating the version.
+ */
+export const riskAssetReturns = pgTable("risk_asset_returns", {
+  id: integer("id").primaryKey().generatedByDefaultAsIdentity(),
+  version: integer("version").notNull(),
+  assetClass: varchar("asset_class", { length: 20 }).notNull(), // Equity, Hybrid, Debt, Cash-like
+  expectedReturnPct: numeric("expected_return_pct", { precision: 5, scale: 2 }).notNull(), // an assumption, never a promise
+}, (t) => [uniqueIndex("risk_asset_returns_class_idx").on(t.version, t.assetClass)]);
+
+/** The category mix of each model portfolio. A portfolio's weights add up to 100. */
+export const riskPortfolioLines = pgTable("risk_portfolio_lines", {
+  id: integer("id").primaryKey().generatedByDefaultAsIdentity(),
+  version: integer("version").notNull(),
+  portfolio: riskModelPortfoliosPortfolioEnum("portfolio").notNull(),
+  position: integer("position").notNull(), // order within the portfolio
+  category: varchar("category", { length: 60 }).notNull(), // SEBI category, such as Large Cap
+  assetClass: varchar("asset_class", { length: 20 }).notNull(),
+  weightPct: integer("weight_pct").notNull(),
+  highRisk: boolean("high_risk").default(false).notNull(), // its schemes usually carry a High or Very High riskometer
+  midSmall: boolean("mid_small").default(false).notNull(), // counts as mid or small cap
+}, (t) => [uniqueIndex("risk_portfolio_lines_position_idx").on(t.version, t.portfolio, t.position)]);
+
+/** The most of a portfolio that may sit in High or Very High risk categories, and in mid and small caps, by profile. */
+export const riskRiskometerLimitsTierEnum = pgEnum("risk_riskometer_limits_tier", ["CONSERVATIVE", "MODERATE", "MODERATELY_AGGRESSIVE", "AGGRESSIVE"]);
+export const riskRiskometerLimits = pgTable("risk_riskometer_limits", {
+  id: integer("id").primaryKey().generatedByDefaultAsIdentity(),
+  version: integer("version").notNull(),
+  tier: riskRiskometerLimitsTierEnum("tier").notNull(),
+  composurePassed: boolean("composure_passed").notNull(), // false covers composure not passed and untested
+  highRiskPct: integer("high_risk_pct").notNull(),
+  midSmallPct: integer("mid_small_pct").notNull(),
+}, (t) => [uniqueIndex("risk_riskometer_limits_idx").on(t.version, t.tier, t.composurePassed)]);
 
 export const dpdpConsentStore = pgTable("dpdp_consent_store", {
   id: integer("id").primaryKey().generatedByDefaultAsIdentity(),

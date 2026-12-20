@@ -15,6 +15,13 @@
       "when": 1797739080208,
       "tag": "0001_mfd_composure",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797745781716,
+      "tag": "0002_mfd_proposal_rules",
+      "breakpoints": true
     }
   ]
 }

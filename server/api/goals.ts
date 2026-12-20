@@ -11,7 +11,7 @@ import type { Deps } from "./deps";
 import { assetClass } from "./fundData";
 import { ApiError, handle, idParam, invalid, notFound, parse } from "./http";
 import { draftProposal } from "./proposal";
-import { modelPortfolio, rulesOf } from "./riskRules";
+import { activeRules, modelPortfolio, rulesOf } from "./riskRules";
 import { loadHeld } from "./portfolio";
 import { round2 } from "./positions";
 import { instalmentAmount } from "./sips";
@@ -113,6 +113,10 @@ async function proposal(deps: Deps, id: Identity, goalId: number) {
   const rules = await rulesOf(deps.db, profile.version);
   const years = Math.max(0, goal.targetYear - Number(istDate(deps.now()).slice(0, 4)));
   const portfolio = modelPortfolio(rules, profile.tier, years, profile.composure);
+  // Mixes and limits belong to the version the profile was saved under; a version from before proposals
+  // borrows the ones in use now.
+  const mix = rules.proposal ?? (await activeRules(deps.db)).proposal;
+  if (!mix) throw new ApiError(503, "NOT_AVAILABLE", "Goal proposals are not available right now. Please try again later.");
   const expired = profile.expiresAt <= deps.now();
   return {
     goalId: goal.id,
@@ -122,7 +126,7 @@ async function proposal(deps: Deps, id: Identity, goalId: number) {
     savedAmount: goal.savedAmount,
     tier: profile.tier,
     composure: profile.composure,
-    ...draftProposal({ portfolio, tier: profile.tier, composure: profile.composure, years, targetAmount: goal.targetAmount, savedAmount: goal.savedAmount }),
+    ...draftProposal({ rules: mix, portfolio, tier: profile.tier, composure: profile.composure, years, targetAmount: goal.targetAmount, savedAmount: goal.savedAmount }),
     // Why an advisor should speak to the investor before anything is bought.
     talkFirst: [...(profile.sayDoGap ? ["SAY_DO_GAP"] : []), ...(expired ? ["PROFILE_EXPIRED"] : [])],
     note: "A draft for discussion with your advisor, who picks the funds from Surgam's approved list. Expected returns are assumptions, not promises. Mutual fund investments are subject to market risks; read all scheme-related documents carefully.",

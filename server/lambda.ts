@@ -43,5 +43,5 @@ export async function jobs(event: JobEvent, context?: Context): Promise<{ job: s
   const { lockMs, run } = JOBS[job as JobName];
   deps ??= createDeps();
   const d = await deps;
-  return { job, ran: await runLocked(d, job, () => run(d).then(() => undefined), lockMs) };
+  return { job, ran: await runLocked(d, job, () => run(d).then(() => undefined), lockMs, true) };
 }

@@ -5,7 +5,9 @@ import { affected } from "./db";
 import type { Deps } from "./deps";
 import { refreshReturns } from "./funds";
 import { refreshReviews } from "./kyc";
+import { bseFor } from "./providers/bse";
 import { pollOrders, pollPayments, submitQueued } from "./settlement";
+import { refreshLiveDraft } from "./shelf";
 import { runDueSips } from "./sips";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -24,7 +26,7 @@ export async function cleanUp(deps: Deps): Promise<void> {
 /** True for one server at a time. The lock ends by itself if that server dies. */
 async function acquire(deps: Deps, name: string, ms: number): Promise<boolean> {
   const now = deps.now();
-  await deps.db.insert(jobLocks).ignore().values({ name, lockedUntil: new Date(0 + DAY_MS) });
+  await deps.db.insert(jobLocks).values({ name, lockedUntil: new Date(0 + DAY_MS) }).onConflictDoNothing();
   const res = await deps.db.update(jobLocks).set({ lockedUntil: new Date(now.getTime() + ms) }).where(and(eq(jobLocks.name, name), lt(jobLocks.lockedUntil, now)));
   return affected(res) === 1;
 }
@@ -49,18 +51,48 @@ export async function runJobs(deps: Deps): Promise<void> {
   }
 }
 
+/** Logs in to BSE, so a wrong password, address or clock shows up in the logs within minutes. */
+export async function pingBse(deps: Deps): Promise<void> {
+  const bse = bseFor(deps);
+  if (!bse) return;
+  const r = await bse.ping("ORDER");
+  console.log(`[api/v1] BSE login ok, order session valid until ${r.expiresAt.toISOString()}`);
+}
+
+/**
+ * Runs `work` once, unless another server is running it. False when it was skipped. Errors are logged;
+ * with `rethrow` they are also thrown, so a caller that is watched (a Lambda on a schedule) shows as failed.
+ */
+export async function runLocked(deps: Deps, name: string, work: () => Promise<void>, lockMs = 10 * 60_000, rethrow = false): Promise<boolean> {
+  try {
+    if (!(await acquire(deps, name, lockMs))) return false;
+    await work();
+    await deps.db.update(jobLocks).set({ lockedUntil: new Date(deps.now().getTime() - 2000) }).where(eq(jobLocks.name, name));
+  } catch (err) {
+    console.error(`[api/v1] background work "${name}" failed: ${(err as Error).message}`);
+    if (rethrow) throw err;
+  }
+  return true;
+}
+
+/** The background work, by name. A server repeats each on a timer; on AWS a schedule calls the Lambda. */
+export const JOBS = {
+  main: { lockMs: 10 * 60_000, run: (deps: Deps) => runJobs(deps) },
+  returns: { lockMs: 10 * 60_000, run: (deps: Deps) => refreshReturns(deps) },
+  // A run can take many minutes; it only works once a week, so looking once an hour is enough.
+  "fund-scores": { lockMs: 60 * 60_000, run: (deps: Deps) => refreshLiveDraft(deps) },
+  "bse-ping": { lockMs: 10 * 60_000, run: (deps: Deps) => pingBse(deps) },
+} as const;
+export type JobName = keyof typeof JOBS;
+
 /** Runs `work` again and again, on one server at a time. Returns a function that stops it. */
-function repeat(deps: Deps, name: string, everyMs: number, work: () => Promise<void>): () => void {
+function repeat(deps: Deps, name: string, everyMs: number, work: () => Promise<void>, lockMs = 10 * 60_000): () => void {
   let running = false;
   const tick = async () => {
     if (running) return;
     running = true;
     try {
-      if (!(await acquire(deps, name, 10 * 60_000))) return;
-      await work();
-      await deps.db.update(jobLocks).set({ lockedUntil: new Date(deps.now().getTime() - 2000) }).where(eq(jobLocks.name, name));
-    } catch (err) {
-      console.error(`[api/v1] background work "${name}" failed: ${(err as Error).message}`);
+      await runLocked(deps, name, work, lockMs);
     } finally {
       running = false;
     }
@@ -78,6 +110,10 @@ export function startJobs(deps: Deps): () => void {
   const stops = [
     repeat(deps, "main", every, () => runJobs(deps)),
     repeat(deps, "returns", Math.max(every, 60_000), () => refreshReturns(deps)),
+    // Looks once an hour, and works once a week. A run can take many minutes.
+    repeat(deps, "fund scores", 60 * 60_000, () => refreshLiveDraft(deps), 60 * 60_000),
+    // Does nothing while BSE_ENABLED is not "true". The session lasts an hour, so every 30 minutes is enough.
+    repeat(deps, "bse ping", 30 * 60_000, () => pingBse(deps)),
   ];
   return () => stops.forEach((stop) => stop());
 }

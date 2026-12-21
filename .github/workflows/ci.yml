@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main, develop]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: surgam
+          POSTGRES_PASSWORD: surgam
+          POSTGRES_DB: surgam_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U surgam -d surgam_test"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+      # The tables. A branch of the same name is used when there is one, so a change to both can be tested together.
+      - name: Get surgamcapital-db
+        env:
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          url="https://github.com/surgam2801/surgamcapital-db.git"
+          git clone --depth 1 --branch "$BRANCH" "$url" "$RUNNER_TEMP/surgamcapital-db" 2>/dev/null \
+            || git clone --depth 1 "$url" "$RUNNER_TEMP/surgamcapital-db"
+          echo "DB_REPO_DIR=$RUNNER_TEMP/surgamcapital-db" >> "$GITHUB_ENV"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Tests on PGlite
+        run: pnpm test
+      - name: Tests on Postgres 18
+        run: pnpm test:pg
+      - name: Types and production build
+        run: |
+          pnpm check
+          pnpm build

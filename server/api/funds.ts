@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, gte, inArray, isNull, lte, or } from "drizzle-orm";
 import { Router, type Request } from "express";
 import { z } from "zod";
-import { amcs, benchmarkIndexValues, schemeCommissionRates, schemeRecommendations, schemeReturns, schemes, watchlistItems } from "../../drizzle/schema";
+import { amcs, benchmarkIndexValues, schemeBenchmarks, schemeCategories, schemeCommissionRates, schemeRecommendations, schemeReturns, schemes, watchlistItems } from "../../drizzle/schema";
 import type { NavPoint, Scheme } from "../../shared/mf/types";
 import { allSchemes, dataStatus, getScheme } from "../mf/amfi";
 import { navHistory } from "../mf/history";
@@ -25,6 +25,19 @@ const isSample = (s: Scheme) => s.code.startsWith("S");
 
 const CATEGORY = { Equity: "EQUITY", Debt: "DEBT", Hybrid: "HYBRID", Solution: "SOLUTION", "Index & ETF": "OTHER", Other: "OTHER" } as const;
 
+/** The category in the database, added when a fund is the first of its kind. */
+async function categoryIdOf(db: Conn, s: Scheme): Promise<number> {
+  const assetClass = CATEGORY[s.category];
+  const name = s.subCategory.slice(0, 200);
+  const find = async () => (await db.select({ id: schemeCategories.id }).from(schemeCategories).where(and(eq(schemeCategories.assetClass, assetClass), eq(schemeCategories.name, name))).orderBy(schemeCategories.id).limit(1))[0];
+  const existing = await find();
+  if (existing) return existing.id;
+  const code = `${assetClass}_${name}`.toUpperCase().replace(/['’]/g, "").replace(/[^A-Z0-9]+/g, "_").replace(/_$/, "").slice(0, 80);
+  await db.insert(schemeCategories).values({ code, name, assetClass }).onConflictDoNothing();
+  const [row] = await db.select({ id: schemeCategories.id }).from(schemeCategories).where(eq(schemeCategories.code, code));
+  return row.id;
+}
+
 export async function schemeRow(db: Conn, code: string): Promise<SchemeRow> {
   const find = async () => (await db.select().from(schemes).where(eq(schemes.amfiCode, code)))[0];
   const existing = await find();
@@ -32,23 +45,30 @@ export async function schemeRow(db: Conn, code: string): Promise<SchemeRow> {
   const s = await getScheme(code);
   if (!s) throw notFound("That fund");
   const amcCode = fund.codeOf(s.amc).slice(0, 32);
-  await db.insert(amcs).ignore().values({ amcCode, name: s.amc });
+  await db.insert(amcs).values({ amcCode, name: s.amc }).onConflictDoNothing();
   const [amc] = await db.select({ id: amcs.id }).from(amcs).where(eq(amcs.amcCode, amcCode));
-  await db.insert(schemes).ignore().values({
+  await db.insert(schemes).values({
     amcId: amc.id,
     amfiCode: s.code,
     isin: s.isin ?? null,
-    schemeName: s.name.slice(0, 255),
-    category: CATEGORY[s.category],
-    subCategory: s.subCategory.slice(0, 64),
+    schemeName: s.name.slice(0, 300),
+    categoryId: await categoryIdOf(db, s),
+    subCategory: s.subCategory.slice(0, 100),
+    planType: "REGULAR",
     optionType: "GROWTH",
-  });
+    purchaseAllowed: true,
+    sipAllowed: true,
+  }).onConflictDoNothing();
   const row = await find();
   if (!row) throw new Error(`Scheme ${code} could not be saved`);
   return row;
 }
 
-type Extras = { row?: SchemeRow; note?: string | null; corePick?: boolean; trailPct?: number | null };
+type Extras = { row?: SchemeRow; note?: string | null; corePick?: boolean; trailPct?: number | null; benchmark?: string };
+
+/** The whole firm's recommendations that hold today. */
+const inForce = (today: string) =>
+  and(isNull(schemeRecommendations.partnerId), lte(schemeRecommendations.validFrom, today), or(isNull(schemeRecommendations.validTo), gte(schemeRecommendations.validTo, today)));
 
 /** Details AMFI does not publish: expense ratio, riskometer, minimums, advisor note, commission. */
 async function extrasFor(deps: Deps, codes: string[]): Promise<Map<string, Extras>> {
@@ -61,16 +81,17 @@ async function extrasFor(deps: Deps, codes: string[]): Promise<Map<string, Extra
   const recs = await deps.db
     .select()
     .from(schemeRecommendations)
-    .where(and(inArray(schemeRecommendations.schemeId, ids), isNull(schemeRecommendations.partnerId), or(isNull(schemeRecommendations.validTo), gte(schemeRecommendations.validTo, today))));
+    .where(and(inArray(schemeRecommendations.schemeId, ids), inForce(today)));
   const rates = await deps.db
     .select()
     .from(schemeCommissionRates)
     .where(and(inArray(schemeCommissionRates.schemeId, ids), lte(schemeCommissionRates.effectiveFrom, today), or(isNull(schemeCommissionRates.effectiveTo), gte(schemeCommissionRates.effectiveTo, today))))
     .orderBy(asc(schemeCommissionRates.effectiveFrom));
+  const benchmarks = await deps.db.select().from(schemeBenchmarks).where(inArray(schemeBenchmarks.schemeId, ids)).orderBy(asc(schemeBenchmarks.id));
   for (const row of rows) {
     const rec = recs.find((r) => r.schemeId === row.id);
     const rate = rates.filter((r) => r.schemeId === row.id).at(-1);
-    out.set(row.amfiCode, { row, note: rec?.note, corePick: rec?.isCorePick, trailPct: num(rate?.trailPct) });
+    out.set(row.amfiCode, { row, note: rec?.note, corePick: rec?.isCorePick, trailPct: num(rate?.trailPct), benchmark: benchmarks.find((b) => b.schemeId === row.id)?.name });
   }
   return out;
 }
@@ -79,12 +100,41 @@ async function extrasFor(deps: Deps, codes: string[]): Promise<Map<string, Extra
 // Cards
 // ---------------------------------------------------------------------------
 
-async function saveReturns(deps: Deps, code: string, series: NavPoint[]): Promise<fund.Metric[]> {
-  const metricsJson = fund.performance(series, source());
-  const set = { navDate: series.at(-1)?.date ?? null, metricsJson, updatedAt: deps.now() };
-  await deps.db.insert(schemeReturns).values({ amfiCode: code, ...set }).onDuplicateKeyUpdate({ set });
-  return metricsJson;
+/** One column per period, for reports that read the database directly. */
+const RETURN_COLUMN: Record<string, "return1M" | "return3M" | "return6M" | "return1Y" | "return3Y" | "return5Y" | "return10Y" | "returnSinceInception"> = {
+  "1M": "return1M", "3M": "return3M", "6M": "return6M", "1Y": "return1Y", "3Y": "return3Y", "5Y": "return5Y", "10Y": "return10Y", SINCE_INCEPTION: "returnSinceInception",
+};
+
+/** Keeps one row per fund, with its newest returns. `metrics` is null when no history was found. */
+async function storeReturns(deps: Deps, code: string, navDate: string, metrics: fund.Metric[] | null): Promise<void> {
+  const { id: schemeId } = await schemeRow(deps.db, code);
+  const periods = Object.fromEntries((metrics ?? []).filter((m) => RETURN_COLUMN[m.period]).map((m) => [RETURN_COLUMN[m.period], m.value === null || Math.abs(m.value) >= 1000 ? null : m.value.toFixed(5)]));
+  const [old] = await deps.db.select({ id: schemeReturns.id, navDate: schemeReturns.navDate, metrics: schemeReturns.metricsJson }).from(schemeReturns).where(eq(schemeReturns.schemeId, schemeId)).orderBy(desc(schemeReturns.navDate)).limit(1);
+  const updatedAt = deps.now();
+  if (old) {
+    // Nothing came back: keep the returns we already have, and try again later.
+    const set = metrics ? { ...periods, metricsJson: metrics, navDate: old.metrics && old.navDate > navDate ? old.navDate : navDate } : {};
+    await deps.db.update(schemeReturns).set({ ...set, updatedAt }).where(eq(schemeReturns.id, old.id));
+    return;
+  }
+  const row = { ...periods, metricsJson: metrics, updatedAt };
+  await deps.db.insert(schemeReturns).values({ schemeId, navDate, ...row }).onConflictDoUpdate({ target: [schemeReturns.schemeId, schemeReturns.navDate], set: row });
 }
+
+async function saveReturns(deps: Deps, code: string, series: NavPoint[]): Promise<fund.Metric[]> {
+  const metrics = fund.performance(series, source());
+  await storeReturns(deps, code, series.at(-1)!.date, metrics);
+  return metrics;
+}
+
+/** The stored returns of each fund, newest last. */
+const storedReturns = (deps: Deps, codes?: string[]) =>
+  deps.db
+    .select({ code: schemes.amfiCode, navDate: schemeReturns.navDate, metrics: schemeReturns.metricsJson, at: schemeReturns.updatedAt })
+    .from(schemeReturns)
+    .innerJoin(schemes, eq(schemes.id, schemeReturns.schemeId))
+    .where(codes ? inArray(schemes.amfiCode, codes) : undefined)
+    .orderBy(asc(schemeReturns.navDate));
 
 /**
  * Stored returns for a list of funds. A fund without any gets a short wait; if its history is late
@@ -93,8 +143,7 @@ async function saveReturns(deps: Deps, code: string, series: NavPoint[]): Promis
 async function returnsOf(deps: Deps, codes: string[], waitMs = 1500): Promise<Map<string, fund.Metric[]>> {
   const out = new Map<string, fund.Metric[]>();
   if (!codes.length) return out;
-  const rows = await deps.db.select().from(schemeReturns).where(inArray(schemeReturns.amfiCode, codes));
-  for (const r of rows) if (r.navDate) out.set(r.amfiCode, r.metricsJson as fund.Metric[]);
+  for (const r of await storedReturns(deps, codes)) if (r.metrics) out.set(r.code, r.metrics as fund.Metric[]);
   let timer: NodeJS.Timeout | undefined;
   const late = new Promise<null>((r) => (timer = setTimeout(() => r(null), waitMs)));
   await Promise.all(
@@ -109,13 +158,12 @@ async function returnsOf(deps: Deps, codes: string[], waitMs = 1500): Promise<Ma
 
 /** Works through funds whose returns are missing or older than the latest NAV, a few at a time. */
 export async function refreshReturns(deps: Deps, batch = 20): Promise<void> {
-  const rows = await deps.db.select({ code: schemeReturns.amfiCode, navDate: schemeReturns.navDate, at: schemeReturns.updatedAt }).from(schemeReturns);
-  const known = new Map(rows.map((r) => [r.code, r]));
+  const known = new Map((await storedReturns(deps)).map((r) => [r.code, { navDate: r.metrics ? r.navDate : "", at: r.at }]));
   // The history service can lag a day behind AMFI, so a fund is tried at most once in 6 hours.
   const cutoff = deps.now().getTime() - 6 * 60 * 60 * 1000;
   const stale = (await allSchemes()).filter((s) => {
     const r = known.get(s.code);
-    return !r || ((r.navDate ?? "") < s.navDate && r.at.getTime() < cutoff);
+    return !r || (r.navDate < s.navDate && r.at.getTime() < cutoff);
   });
   stale.sort((a, b) => Number(known.has(a.code)) - Number(known.has(b.code)));
   const queue = stale.slice(0, batch);
@@ -129,12 +177,7 @@ export async function refreshReturns(deps: Deps, batch = 20): Promise<void> {
         await saveReturns(deps, s.code, series);
         continue;
       }
-      // Nothing came back: keep the returns we already have, and try again later.
-      const updatedAt = deps.now();
-      await deps.db
-        .insert(schemeReturns)
-        .values({ amfiCode: s.code, metricsJson: fund.performance([], source()), updatedAt })
-        .onDuplicateKeyUpdate({ set: { updatedAt } });
+      await storeReturns(deps, s.code, s.navDate, null);
       if (++failures >= 3) queue.length = 0; // the service is probably down
     }
   };
@@ -265,7 +308,7 @@ async function details(deps: Deps, s: Scheme) {
     // The app copies only some top-level fields into the scheme, so the advisor's go inside it.
     scheme: { ...card(s, x, metrics), advisorNote: x?.note ?? null, advisorServiceShare: x?.trailPct != null ? `${x.trailPct}% a year` : null },
     schemeType: "Open ended",
-    benchmarkName: row?.benchmarkName ?? null,
+    benchmarkName: x?.benchmark ?? null,
     inceptionDate: row?.inceptionDate ?? null,
     aum: num(row?.aumCrore),
     exitLoad: row?.exitLoad ?? null,
@@ -286,7 +329,7 @@ async function history(deps: Deps, req: Request) {
   const within = (p: NavPoint) => (!q.fromDate || p.date >= q.fromDate) && (!q.toDate || p.date <= q.toDate);
   const points = fund.thin((await navHistory(s.code)).filter(within), q.interval);
 
-  const [row] = await deps.db.select({ benchmark: schemes.benchmarkCode }).from(schemes).where(eq(schemes.amfiCode, s.code));
+  const [row] = await deps.db.select({ benchmark: schemeBenchmarks.code }).from(schemeBenchmarks).innerJoin(schemes, eq(schemes.id, schemeBenchmarks.schemeId)).where(eq(schemes.amfiCode, s.code)).orderBy(asc(schemeBenchmarks.id)).limit(1);
   let benchmarkPoints: NavPoint[] = [];
   if (row?.benchmark && points.length) {
     const values = await deps.db
@@ -315,7 +358,7 @@ async function featured(deps: Deps) {
     .select({ code: schemes.amfiCode })
     .from(schemeRecommendations)
     .innerJoin(schemes, eq(schemes.id, schemeRecommendations.schemeId))
-    .where(and(isNull(schemeRecommendations.partnerId), or(isNull(schemeRecommendations.validTo), gte(schemeRecommendations.validTo, istDate(deps.now())))))
+    .where(inForce(istDate(deps.now())))
     .orderBy(asc(schemeRecommendations.sortOrder), asc(schemeRecommendations.id))
     .limit(20);
   const list = await Promise.all([...new Set(rows.map((r) => r.code))].map((c) => getScheme(c)));
@@ -368,7 +411,7 @@ export function watchlistRouter(deps: Deps): Router {
   }));
   r.post("/:schemeId", handle(async (req) => {
     const row = await schemeRow(deps.db, String(req.params.schemeId));
-    await deps.db.insert(watchlistItems).ignore().values({ userId: me(req).userId, schemeId: row.id });
+    await deps.db.insert(watchlistItems).values({ userId: me(req).userId, schemeId: row.id }).onConflictDoNothing();
     return { saved: true };
   }));
   r.delete("/:schemeId", handle(async (req) => {

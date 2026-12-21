@@ -2,7 +2,8 @@ import { and, eq, gt, isNull, or } from "drizzle-orm";
 import { Router, type Request, type RequestHandler } from "express";
 import { SignJWT, jwtVerify } from "jose";
 import { z } from "zod";
-import { investorProfiles, refreshTokens, userCredentials, userSessions, users } from "../../drizzle/schema";
+import { actor } from "../../drizzle/columns";
+import { investorProfiles, refreshTokens, sameText, userCredentials, userSessions, users } from "../../drizzle/schema";
 import { audit, requestInfo, type RequestInfo } from "./audit";
 import { hashPassword, randomToken, sha256, uuid, verifyPassword } from "./crypto";
 import { affected, insertId, isDuplicate, type Conn } from "./db";
@@ -65,7 +66,7 @@ async function addRefreshToken(deps: Deps, db: Conn, sessionId: number, expiresA
 async function startSession(deps: Deps, db: Conn, userId: number, info: RequestInfo): Promise<Tokens> {
   const publicId = uuid();
   const expiresAt = new Date(deps.now().getTime() + REFRESH_TTL_MS);
-  const res = await db.insert(userSessions).values({ publicId, userId, expiresAt, ipAddress: info.ip ?? null, userAgent: info.userAgent ?? null });
+  const res = await db.insert(userSessions).values({ publicId, userId, expiresAt, ipAddress: info.ip ?? null, userAgent: info.userAgent ?? null }).returning({ id: userSessions.id });
   const refreshToken = await addRefreshToken(deps, db, insertId(res), expiresAt);
   await db.update(users).set({ lastSignedIn: deps.now() }).where(eq(users.id, userId));
   return { accessToken: await accessToken(deps, publicId, userId), refreshToken, tokenType: "Bearer", expiresInSeconds: ACCESS_TTL_SECONDS };
@@ -74,9 +75,8 @@ async function startSession(deps: Deps, db: Conn, userId: number, info: RequestI
 async function register(deps: Deps, input: { username: string; password: string; email: string; mobile: string }): Promise<Challenge> {
   const name = input.username.toLowerCase();
   const email = input.email.toLowerCase();
-  const [user] = await deps.db.select({ id: users.id }).from(users).where(or(eq(users.mobile, input.mobile), eq(users.email, email))).limit(1);
-  const [cred] = await deps.db.select({ id: userCredentials.id }).from(userCredentials).where(eq(userCredentials.username, name)).limit(1);
-  if (user || cred) throw duplicate();
+  const [user] = await deps.db.select({ id: users.id }).from(users).where(or(eq(users.mobile, input.mobile), sameText(users.email, email), sameText(users.username, name))).limit(1);
+  if (user) throw duplicate();
   // Nothing is created until the code proves the mobile number. The details wait, encrypted,
   // in this challenge, so a second person registering the same number cannot change them.
   const payload: Registration = { username: name, email, mobile: input.mobile, passwordHash: await hashPassword(input.password) };
@@ -86,10 +86,10 @@ async function register(deps: Deps, input: { username: string; password: string;
 async function createAccount(deps: Deps, reg: Registration, info: RequestInfo): Promise<Tokens> {
   try {
     return await deps.db.transaction(async (tx) => {
-      const userId = insertId(await tx.insert(users).values({ mobile: reg.mobile, email: reg.email, role: "INVESTOR" }));
-      await tx.insert(userCredentials).values({ userId, username: reg.username, passwordHash: reg.passwordHash });
+      const userId = insertId(await tx.insert(users).values({ username: reg.username, mobile: reg.mobile, email: reg.email, role: "INVESTOR", status: "ACTIVE" }).returning({ id: users.id }));
+      await tx.insert(userCredentials).values({ userId, passwordHash: reg.passwordHash });
       await tx.insert(investorProfiles).values({ userId });
-      await audit(tx, { userId, role: "INVESTOR" }, "REGISTERED", "users", userId, null, info);
+      await audit(tx, { userId, role: "INVESTOR" }, "REGISTERED", "USER", userId, null, info);
       return startSession(deps, tx, userId, info);
     });
   } catch (err) {
@@ -108,7 +108,7 @@ async function login(deps: Deps, input: { username: string; password: string }):
     .select({ hash: userCredentials.passwordHash, userId: users.id, mobile: users.mobile, status: users.status })
     .from(userCredentials)
     .innerJoin(users, eq(users.id, userCredentials.userId))
-    .where(eq(userCredentials.username, name));
+    .where(sameText(users.username, name));
   const ok = await verifyPassword(input.password, row?.hash ?? (await (decoyHash ??= hashPassword(randomToken()))));
   if (!row || !ok || row.status !== "ACTIVE") throw badCredentials();
   await clearLimit(deps, "loginByUser", name);
@@ -127,7 +127,7 @@ async function verifyOtp(deps: Deps, input: { challengeId: string; otp: string }
   const user = await activeUser(deps.db, row.userId);
   if (!user) throw badCredentials();
   return deps.db.transaction(async (tx) => {
-    await audit(tx, { userId: user.id, role: user.role }, "SIGNED_IN", "users", user.id, null, info);
+    await audit(tx, { userId: user.id, role: user.role }, "SIGNED_IN", "USER", user.id, null, info);
     return startSession(deps, tx, user.id, info);
   });
 }
@@ -154,7 +154,8 @@ async function refresh(deps: Deps, token: string): Promise<Tokens> {
     .innerJoin(userSessions, eq(userSessions.id, refreshTokens.sessionId))
     .innerJoin(users, eq(users.id, userSessions.userId))
     .where(eq(refreshTokens.tokenHash, sha256(token)));
-  if (!row || row.session.revokedAt || row.token.expiresAt <= now || row.status !== "ACTIVE") throw badRefresh();
+  const sessionPublicId = row?.session.publicId;
+  if (!row || !sessionPublicId || row.session.revokedAt || row.token.expiresAt <= now || row.status !== "ACTIVE") throw badRefresh();
   const next = await deps.db.transaction(async (tx) => {
     const used = await tx.update(refreshTokens).set({ usedAt: now }).where(and(eq(refreshTokens.id, row.token.id), isNull(refreshTokens.usedAt)));
     if (affected(used) !== 1) return null;
@@ -167,7 +168,7 @@ async function refresh(deps: Deps, token: string): Promise<Tokens> {
     await revokeSessions(deps, deps.db, { sessionId: row.session.id }, "REFRESH_TOKEN_REUSE");
     throw new ApiError(401, "REFRESH_TOKEN_REUSE", "Your session expired. Please sign in again.");
   }
-  return { accessToken: await accessToken(deps, row.session.publicId, row.session.userId), refreshToken: next, tokenType: "Bearer", expiresInSeconds: ACCESS_TTL_SECONDS };
+  return { accessToken: await accessToken(deps, sessionPublicId, row.session.userId), refreshToken: next, tokenType: "Bearer", expiresInSeconds: ACCESS_TTL_SECONDS };
 }
 
 async function forgotPassword(deps: Deps, identifier: string) {
@@ -178,7 +179,7 @@ async function forgotPassword(deps: Deps, identifier: string) {
     .select({ id: users.id, mobile: users.mobile })
     .from(users)
     .innerJoin(userCredentials, eq(userCredentials.userId, users.id))
-    .where(and(eq(users.status, "ACTIVE"), or(eq(userCredentials.username, id), eq(users.email, id), mobile ? eq(users.mobile, mobile) : undefined)))
+    .where(and(eq(users.status, "ACTIVE"), or(sameText(users.username, id), sameText(users.email, id), mobile ? eq(users.mobile, mobile) : undefined)))
     .limit(1);
   // The reply is the same whether or not the account exists.
   const c = await issueOtp(deps, { purpose: "PASSWORD_RESET", mobile: user?.mobile ?? null, userId: user?.id ?? null, wait: false });
@@ -193,7 +194,7 @@ async function resetPassword(deps: Deps, input: { challengeId: string; otp: stri
   await deps.db.transaction(async (tx) => {
     await tx.update(userCredentials).set({ passwordHash, passwordChangedAt: deps.now() }).where(eq(userCredentials.userId, user.id));
     await revokeSessions(deps, tx, { userId: user.id }, "PASSWORD_RESET");
-    await audit(tx, { userId: user.id, role: user.role }, "PASSWORD_RESET", "users", user.id, null, info);
+    await audit(tx, { userId: user.id, role: user.role }, "PASSWORD_RESET", "USER", user.id, null, info);
   });
   return { updated: true };
 }
@@ -223,7 +224,7 @@ export function requireAuth(deps: Deps): RequestHandler {
   return (req, _res, next) => {
     identify(deps, req).then((identity) => {
       req.identity = identity;
-      next();
+      actor.run(String(identity.userId), () => next()); // so the database records who makes each change
     }, next);
   };
 }
@@ -245,7 +246,7 @@ export function authRouter(deps: Deps): Router {
 
   r.post("/register", handle(async (req) => {
     await limit(deps, "registerByIp", ip(req));
-    const b = parse(z.object({ username, password, email: z.email("Enter a valid email address.").max(320), mobileNumber: z.string().max(20) }), req.body);
+    const b = parse(z.object({ username, password, email: z.email("Enter a valid email address.").max(254), mobileNumber: z.string().max(20) }), req.body);
     const mobile = normaliseMobile(b.mobileNumber);
     if (!mobile) throw invalid("Enter a valid Indian mobile number.");
     return register(deps, { ...b, mobile });

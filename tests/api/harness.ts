@@ -1,5 +1,6 @@
 // Starts the mobile API on a free port with a clean database, fake providers and a fixed clock.
-// Set TEST_DATABASE_URL (a MySQL database whose name contains "test") to run on real MySQL.
+// Runs on PGlite (Postgres inside Node) by default. Set TEST_DATABASE_URL (a Postgres database whose
+// name contains "test") to run on a real server.
 import express from "express";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -7,7 +8,6 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { sql } from "drizzle-orm";
-import { migrate } from "drizzle-orm/mysql2/migrator";
 import { createApiRouter } from "../../server/api";
 import { loadConfig } from "../../server/api/config";
 import { openDb } from "../../server/api/db";
@@ -25,19 +25,34 @@ export type Harness = {
   close(): Promise<void>;
 };
 
-async function prepareMysql(url: string) {
-  const name = new URL(url).pathname.slice(1);
+/**
+ * A clean database for one harness, built from the surgamcapital-db files. On a real server
+ * each harness gets a database of its own, named after TEST_DATABASE_URL's, so two harnesses open at
+ * once (as in mockData.test.ts) never clear each other's rows. It is dropped again on close.
+ */
+async function prepareDatabase(url: string): Promise<{ url: string; drop: () => Promise<void> }> {
+  if (url.startsWith("pglite:")) return { url, drop: async () => {} };
+  const base = new URL(url);
+  const name = base.pathname.slice(1);
   if (!/test/i.test(name) || !/^\w+$/.test(name)) throw new Error("TEST_DATABASE_URL must name a database containing 'test': its tables are dropped");
-  const { db, close } = openDb(url);
-  const [rows] = (await db.execute(sql`select table_name as name from information_schema.tables where table_schema = database()`)) as unknown as [{ name: string }[]];
-  for (const { name: table } of rows) await db.execute(sql.raw(`drop table \`${table}\``));
-  await migrate(db, { migrationsFolder: "drizzle/migrations" });
-  await close();
+  const own = `${name}_${crypto.randomBytes(4).toString("hex")}`;
+  const admin = async (statement: string) => {
+    const { db, close } = openDb(url);
+    try {
+      await db.execute(sql.raw(statement));
+    } finally {
+      await close();
+    }
+  };
+  await admin(`create database "${own}"`);
+  const target = new URL(url);
+  target.pathname = `/${own}`;
+  return { url: target.toString(), drop: () => admin(`drop database if exists "${own}" with (force)`) };
 }
 
 export async function startApi(now = "2026-12-12T06:00:00Z"): Promise<Harness> {
-  const url = process.env.TEST_DATABASE_URL ?? "sqlite::memory:";
-  if (!url.startsWith("sqlite:")) await prepareMysql(url);
+  const prepared = await prepareDatabase(process.env.TEST_DATABASE_URL ?? "pglite:memory");
+  const url = prepared.url;
   const config = loadConfig({
     NODE_ENV: "test",
     DATABASE_URL: url,
@@ -46,7 +61,8 @@ export async function startApi(now = "2026-12-12T06:00:00Z"): Promise<Harness> {
     PUBLIC_BASE_URL: "http://localhost:3000",
     WEBHOOK_SECRET_ACME: "acme-secret",
   } as NodeJS.ProcessEnv);
-  const { db, close } = openDb(config.databaseUrl);
+  const { db, prepare, close } = openDb(config.databaseUrl);
+  await prepare();
   let clock = new Date(now);
   const sms: Harness["sms"] = [];
   const deps: Deps = { config, db, now: () => clock, providers: { ...createProviders(config), ...mockProviders({ now: () => clock }) } };
@@ -81,6 +97,7 @@ export async function startApi(now = "2026-12-12T06:00:00Z"): Promise<Harness> {
     async close() {
       await new Promise<void>((r) => server.close(() => r()));
       await close();
+      await prepared.drop();
     },
   };
 }

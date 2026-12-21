@@ -13,7 +13,7 @@ import { handle, idParam, invalid, notFound, pageOf, pageQuery, parse } from "./
 import { visibleMembers, type Member } from "./investors";
 import { buildPosition, flowsOf, round2, xirr, type Position, type Txn } from "./positions";
 import { toTxn } from "./settlement";
-import { instalmentAmount } from "./sips";
+import { nextAmount } from "./sips";
 
 export type Held = {
   holdingId: number;
@@ -40,21 +40,21 @@ async function scope(deps: Deps, id: Identity, memberId?: string): Promise<Membe
 /** Every fund these people hold or have held, valued at the latest NAV. */
 export async function loadHeld(deps: Deps, members: Member[], holdingId?: number): Promise<Held[]> {
   const rows = await deps.db
-    .select({ h: holdings, s: schemes, folio: folios.folioNumber })
+    .select({ h: holdings, s: schemes, f: folios })
     .from(holdings)
     .innerJoin(schemes, eq(schemes.id, holdings.schemeId))
     .innerJoin(folios, eq(folios.id, holdings.folioId))
-    .where(and(inArray(holdings.investorId, members.map((m) => m.investorId)), holdingId ? eq(holdings.id, holdingId) : undefined));
+    .where(and(inArray(folios.investorId, members.map((m) => m.investorId)), holdingId ? eq(holdings.id, holdingId) : undefined));
   if (!rows.length) return [];
-  const all = await deps.db.select().from(transactions).where(inArray(transactions.investorId, members.map((m) => m.investorId)));
+  const all = await deps.db.select().from(transactions).where(inArray(transactions.folioId, [...new Set(rows.map((r) => r.f.id))]));
   return Promise.all(
-    rows.map(async ({ h, s, folio }) => {
+    rows.map(async ({ h, s, f }) => {
       const txns = all.filter((t) => t.folioId === h.folioId && t.schemeId === h.schemeId).map(toTxn);
       const position = buildPosition(txns);
       const live = await getScheme(s.amfiCode);
       const nav = live?.nav ?? Number(h.lastNav ?? 0);
-      const navDate = live?.navDate ?? istDate(h.lastSyncedAt);
-      return { holdingId: h.id, member: members.find((m) => m.investorId === h.investorId)!, schemeRow: s, live, folio, txns, position, nav, navDate, value: round2(position.units * nav) };
+      const navDate = live?.navDate ?? istDate(h.lastSyncedAt ?? h.updatedAt);
+      return { holdingId: h.id, member: members.find((m) => m.investorId === f.investorId)!, schemeRow: s, live, folio: f.folioNumber, txns, position, nav, navDate, value: round2(position.units * nav) };
     }),
   );
 }
@@ -87,8 +87,8 @@ async function summary(deps: Deps, req: Request) {
   return {
     ...totals(held),
     xirr: rateOf(held),
-    monthlySip: sips.reduce((n, p) => n + instalmentAmount(p, istDate(p.nextRunDate)), 0),
-    members: (await visibleMembers(deps, id)).map((m) => ({ memberId: String(m.investorId), name: m.name, relationship: m.relationship })),
+    monthlySip: sips.reduce((n, p) => n + nextAmount(p), 0),
+    members: (await visibleMembers(deps, id)).map((m) => ({ memberId: String(m.investorId), name: m.name, relationship: m.relationship, self: m.self })),
     asOf: held.length ? held.map((h) => h.navDate).sort().at(-1)! : null,
   };
 }
@@ -109,7 +109,7 @@ function holdingView(h: Held, sips: (typeof recurringPlans.$inferSelect)[]) {
     invested: h.position.cost,
     gain,
     returnPct: pct(gain, h.position.cost),
-    activeSip: sip ? { id: String(sip.id), amount: instalmentAmount(sip, istDate(sip.nextRunDate)), nextInstalment: istDate(sip.nextRunDate) } : null,
+    activeSip: sip ? { id: String(sip.id), amount: nextAmount(sip), nextInstalment: sip.nextRunDate } : null,
   };
 }
 
@@ -189,7 +189,7 @@ async function allocation(deps: Deps, req: Request) {
   const q = parse(memberQuery.extend({ by: z.enum(["ASSET_CLASS", "CATEGORY", "AMC", "SCHEME"]).default("ASSET_CLASS") }), req.query);
   const id = me(req);
   const held = (await loadHeld(deps, await scope(deps, id, q.memberId))).filter((h) => h.value > 0);
-  const nameOf = (h: Held) => ({ ASSET_CLASS: classOf(h), CATEGORY: h.live ? categoryName(h.live) : h.schemeRow.subCategory, AMC: h.live?.amc ?? "Other", SCHEME: h.schemeRow.schemeName })[q.by];
+  const nameOf = (h: Held) => ({ ASSET_CLASS: classOf(h), CATEGORY: h.live ? categoryName(h.live) : (h.schemeRow.subCategory ?? "Other"), AMC: h.live?.amc ?? "Other", SCHEME: h.schemeRow.schemeName })[q.by];
   const groups = new Map<string, number>();
   for (const h of held) groups.set(nameOf(h), (groups.get(nameOf(h)) ?? 0) + h.value);
   const total = held.reduce((n, h) => n + h.value, 0);
@@ -206,26 +206,27 @@ async function history(deps: Deps, req: Request) {
   for (const d of [q.from, q.to]) if (d && !isRealDate(d)) throw invalid("Dates must look like 2026-01-31.");
   const members = await scope(deps, me(req), q.memberId);
   const where = and(
-    inArray(transactions.investorId, members.map((m) => m.investorId)),
+    inArray(folios.investorId, members.map((m) => m.investorId)),
     q.type ? eq(transactions.type, q.type) : undefined,
     q.from ? gte(transactions.tradeDate, q.from) : undefined,
     q.to ? lte(transactions.tradeDate, q.to) : undefined,
   );
-  const [{ total }] = await deps.db.select({ total: sql<number>`count(*)` }).from(transactions).where(where);
+  const [{ total }] = await deps.db.select({ total: sql<number>`count(*)` }).from(transactions).innerJoin(folios, eq(folios.id, transactions.folioId)).where(where);
   const rows = await deps.db
-    .select({ t: transactions, name: schemes.schemeName, code: schemes.amfiCode })
+    .select({ t: transactions, investorId: folios.investorId, name: schemes.schemeName, code: schemes.amfiCode })
     .from(transactions)
+    .innerJoin(folios, eq(folios.id, transactions.folioId))
     .innerJoin(schemes, eq(schemes.id, transactions.schemeId))
     .where(where)
     .orderBy(desc(transactions.tradeDate), desc(transactions.id))
     .limit(q.size)
     .offset(q.page * q.size);
-  const items = rows.map(({ t, name, code }) => ({
+  const items = rows.map(({ t, investorId, name, code }) => ({
     id: String(t.id),
     date: t.tradeDate,
     schemeId: code,
     schemeName: name,
-    memberId: String(t.investorId),
+    memberId: String(investorId),
     type: t.type,
     amount: Number(t.amount),
     units: Number(t.units),

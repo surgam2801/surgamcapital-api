@@ -7,12 +7,14 @@ export type Sale = { boughtOn: string; soldOn: string; units: number; cost: numb
 export type Position = { lots: Lot[]; sales: Sale[]; units: number; cost: number };
 
 const SELLS = new Set(["REDEMPTION", "SWITCH_OUT"]);
+/** Money in the investor's hand: sales, and income a fund pays out (IDCW), which moves no units. */
+const PAYS = new Set([...SELLS, "IDCW"]);
 // Units are counted in ten-thousandths, so repeated sums stay exact.
 const toTicks = (units: number) => Math.round(units * 10_000);
 export const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 
 export function buildPosition(txns: Txn[]): Position {
-  const sorted = [...txns].sort((a, b) => a.tradeDate.localeCompare(b.tradeDate) || Number(SELLS.has(a.type)) - Number(SELLS.has(b.type)) || a.id - b.id);
+  const sorted = txns.filter((t) => t.type !== "IDCW").sort((a, b) => a.tradeDate.localeCompare(b.tradeDate) || Number(SELLS.has(a.type)) - Number(SELLS.has(b.type)) || a.id - b.id);
   const lots: { date: string; ticks: number; cost: number; nav: number; goalId: number | null }[] = [];
   const sales: Sale[] = [];
   for (const t of sorted) {
@@ -45,7 +47,7 @@ export function buildPosition(txns: Txn[]): Position {
 
 export type Flow = { date: string; amount: number };
 /** Money in is negative and money out is positive. */
-export const flowsOf = (txns: Txn[]): Flow[] => txns.map((t) => ({ date: t.tradeDate, amount: SELLS.has(t.type) ? t.amount : -t.amount }));
+export const flowsOf = (txns: Txn[]): Flow[] => txns.map((t) => ({ date: t.tradeDate, amount: PAYS.has(t.type) ? t.amount : -t.amount }));
 
 /** Yearly return in percent. Null when there is no answer, or under 30 days, where it misleads. */
 export function xirr(flows: Flow[]): number | null {

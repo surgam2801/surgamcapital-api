@@ -1,6 +1,6 @@
 import { ONE_YEAR_MS } from "../../shared/const.js";
 import type { Express, Request, Response } from "express";
-import { getUserByOpenId, upsertUser } from "../db";
+import { getUserByOpenId, recordSignIn } from "../db";
 import {
   getSessionCookieName,
   getSessionCookieOptions,
@@ -24,13 +24,7 @@ async function syncUser(userInfo: {
   }
 
   const lastSignedIn = new Date();
-  await upsertUser({
-    openId: userInfo.openId,
-    name: userInfo.name || null,
-    email: userInfo.email ?? null,
-    loginMethod: userInfo.loginMethod ?? userInfo.platform ?? null,
-    lastSignedIn,
-  });
+  await recordSignIn(userInfo.openId, lastSignedIn);
   const saved = await getUserByOpenId(userInfo.openId);
   return (
     saved ?? {
@@ -59,7 +53,7 @@ function buildUserResponse(
     openId: user?.openId ?? null,
     name: user?.name ?? null,
     email: user?.email ?? null,
-    loginMethod: user?.loginMethod ?? null,
+    loginMethod: (user as { loginMethod?: string | null } | undefined)?.loginMethod ?? null,
     lastSignedIn: (user?.lastSignedIn ?? new Date()).toISOString(),
   };
 }

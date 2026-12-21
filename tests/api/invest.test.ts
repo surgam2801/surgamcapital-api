@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { eq } from "drizzle-orm";
-import { familyGroupMembers, goalPlanLines, investorProfiles, kycApplications, mandates, orders, payments, providerEvents, rateLimits, recurringPlans, schemes, sipInstalments, transactions, users } from "../../drizzle/schema";
+import { and, eq, isNull } from "drizzle-orm";
+import { familyGroupMembers, familyGroups, goalPlanLines, investorProfiles, kycApplications, mandates, nominees, orders, payments, providerEvents, rateLimits, recurringPlans, schemes, sipInstalments, transactions, users } from "../../drizzle/schema";
 import { runJobs } from "../../server/api/jobs";
 import { pollOrders } from "../../server/api/settlement";
 import { runDueSips } from "../../server/api/sips";
@@ -96,10 +96,12 @@ describe("payment setup", () => {
     expect((await post("/investors/me/bank-accounts", token, body)).body.error.code).toBe("KYC_REQUIRED");
     const u = await investor(h);
     const r = await post("/investors/me/bank-accounts", u.token, body);
-    expect([r.status, r.body.data]).toEqual([201, { id: expect.any(String), bankName: "HDFC Bank", maskedAccount: "••6789", ifsc: "HDFC0001234", accountType: "SAVINGS", verificationStatus: "VERIFIED", isPrimary: false }]);
+    expect([r.status, r.body.data]).toEqual([201, { id: expect.any(String), bankName: "HDFC Bank", maskedAccount: "••6789", ifsc: "HDFC0001234", accountType: "SAVINGS", verificationStatus: "VERIFIED", isPrimary: false, exchangeStatus: "NOT_REQUIRED" }]);
     expect((await post("/investors/me/bank-accounts", u.token, body)).body.data.id).toBe(r.body.data.id);
     const failed = await post("/investors/me/bank-accounts", u.token, { ...body, accountNumber: "50100123459999" });
     expect(failed.body.data.verificationStatus).toBe("MISMATCH");
+    const unknown = await post("/investors/me/bank-accounts", u.token, { ...body, accountNumber: "50100123450000" });
+    expect(unknown.body.data.verificationStatus).toBe("FAILED");
     const m = await post("/investors/me/mandates", u.token, { bankAccountId: failed.body.data.id, type: "ENACH", maxAmount: 5000 });
     expect(m.body.error.code).toBe("BANK_NOT_VERIFIED");
   });
@@ -127,6 +129,25 @@ describe("payment setup", () => {
     expect(ok.body.data.nominees[0].dateOfBirth).toBe("1962-03-04"); // before 1970
     expect((await get("/invest/setup", u.token)).body.data.nominee).toBe("Rohan Nair (spouse) and 1 more");
     expect((await put({ optOut: true })).body.data).toEqual({ optedOut: true, nominees: [] });
+  });
+
+  it("keeps an optional nominee PAN encrypted, shows it masked, and carries it over", async () => {
+    const u = await investor(h);
+    const put = (body: unknown) => h.call("PUT", "/investors/me/nominees", { token: u.token, body });
+    const rohan = { fullName: "Rohan Nair", relationship: "Spouse", dateOfBirth: "1962-03-04", sharePct: 100 };
+    expect((await put({ nominees: [{ ...rohan, pan: "abc" }] })).status).toBe(400);
+    const first = await put({ nominees: [{ ...rohan, pan: "abcde1234f" }] });
+    expect(first.body.data.nominees[0].panMasked).toMatch(/234F$/);
+    expect(JSON.stringify(first.body)).not.toContain("ABCDE1234F");
+    const [row] = await h.deps.db.select().from(nominees).where(and(isNull(nominees.removedAt), eq(nominees.name, "Rohan Nair")));
+    expect(row.panEncrypted).toBeTruthy();
+    expect(row.panEncrypted).not.toContain("ABCDE1234F");
+    // Saved again without the PAN (the app never gets it back): the same person keeps it.
+    const again = await put({ nominees: [rohan] });
+    expect(again.body.data.nominees[0].panMasked).toBe(first.body.data.nominees[0].panMasked);
+    // A different person does not inherit it.
+    const other = await put({ nominees: [{ ...rohan, fullName: "Meera Nair" }] });
+    expect(other.body.data.nominees[0].panMasked).toBeNull();
   });
 });
 
@@ -367,7 +388,7 @@ describe("goals and portfolio", () => {
 
     expect((await get(`/goals/${goalId}/plan`, u.token)).body.data).toEqual([]);
     const [row] = await h.deps.db.select().from(schemes).where(eq(schemes.amfiCode, "1001"));
-    await h.deps.db.insert(goalPlanLines).values({ goalId: Number(goalId), schemeId: row.id, sharePct: "100.00" });
+    await h.deps.db.insert(goalPlanLines).values({ goalId: Number(goalId), schemeId: row.id, sharePct: "100.00", validFrom: "2026-12-12" });
     expect((await get(`/goals/${goalId}/plan`, u.token)).body.data).toEqual([{ schemeId: "1001", schemeName: row.schemeName, assetClass: "Equity", share: 1 }]);
     expect((await h.call("DELETE", `/goals/${goalId}`, { token: u.token })).status).toBe(200);
     expect((await get("/goals", u.token)).body.data).toEqual([]);
@@ -413,7 +434,8 @@ describe("goals and portfolio", () => {
     const idOf = async (u: Investor) => (await h.deps.db.select({ id: investorProfiles.id }).from(investorProfiles).innerJoin(users, eq(users.id, investorProfiles.userId)).where(eq(users.mobile, u.mobile)))[0].id;
     const [ia, ib] = [await idOf(a), await idOf(b)];
     const value = async (q = "") => (await get(`/portfolio/summary${q}`, a.token)).body;
-    await h.deps.db.insert(familyGroupMembers).values([{ familyGroupId: 77, investorId: ia, displayName: "A", accessStatus: "GRANTED" }, { familyGroupId: 77, investorId: ib, displayName: "Rohan", relationship: "Spouse" }]);
+    const [{ id: familyGroupId }] = await h.deps.db.insert(familyGroups).values({ primaryInvestorId: ia, groupName: "Family" }).returning({ id: familyGroups.id });
+    await h.deps.db.insert(familyGroupMembers).values([{ familyGroupId, investorId: ia, displayName: "A", relationship: "Self", accessStatus: "GRANTED" }, { familyGroupId, investorId: ib, displayName: "Rohan", relationship: "Spouse" }]);
     expect((await value()).data.currentValue).toBe(0);
     expect((await value(`?memberId=${ib}`)).error.code).toBe("NOT_FOUND");
     await h.deps.db.update(familyGroupMembers).set({ accessStatus: "GRANTED" }).where(eq(familyGroupMembers.investorId, ib));

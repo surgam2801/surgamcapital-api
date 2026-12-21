@@ -3,8 +3,9 @@ import { Router } from "express";
 import { z } from "zod";
 import { bankAccounts, familyGroupMembers, investorProfiles, kycApplications, mandates, nominees, partnerProfiles, users } from "../../drizzle/schema";
 import { audit } from "./audit";
+import { capabilitiesOf } from "./capabilities";
 import { me, requireAuth, type Identity } from "./auth";
-import { encryptText, keyedHash, maskAccount, maskMobile, reference } from "./crypto";
+import { encryptText, keyedHash, maskAccount, maskMobile, maskPan, reference } from "./crypto";
 import { ageOn, isRealDate, istDate } from "./dates";
 import { affected, insertId, isDuplicate, type Conn } from "./db";
 import type { Deps } from "./deps";
@@ -12,7 +13,7 @@ import { ApiError, handle, idParam, invalid, notFound, parse } from "./http";
 import { limit } from "./rateLimit";
 
 export async function kycStatus(db: Conn, userId: number) {
-  const [row] = await db.select({ status: kycApplications.status }).from(kycApplications).where(eq(kycApplications.userId, userId));
+  const [row] = await db.select({ status: kycApplications.status }).from(kycApplications).where(eq(kycApplications.userId, userId)).orderBy(desc(kycApplications.id)).limit(1);
   return row?.status ?? "NOT_STARTED";
 }
 
@@ -26,8 +27,8 @@ export async function advisorFor(deps: Deps, investorId: number) {
     .select({ id: partnerProfiles.id, name: users.name, business: partnerProfiles.businessName, arn: partnerProfiles.arn, phone: partnerProfiles.phone })
     .from(investorProfiles)
     .innerJoin(partnerProfiles, eq(partnerProfiles.id, investorProfiles.partnerId))
-    .innerJoin(users, eq(users.id, partnerProfiles.userId))
-    .where(and(eq(investorProfiles.id, investorId), eq(partnerProfiles.complianceStatus, "APPROVED")));
+    .leftJoin(users, eq(users.id, partnerProfiles.userId))
+    .where(and(eq(investorProfiles.id, investorId), eq(partnerProfiles.status, "ACTIVE")));
   if (!row) return { partnerId: null, name: deps.config.distributor.name, arn: deps.config.distributor.arn, phone: null };
   return { partnerId: row.id, name: row.name ?? row.business, arn: row.arn, phone: row.phone };
 }
@@ -53,7 +54,7 @@ export async function visibleMembers(deps: Deps, id: Identity): Promise<Member[]
 }
 
 async function profile(deps: Deps, id: Identity) {
-  const [row] = await deps.db.select({ user: users, nextReviewOn: investorProfiles.nextReviewOn }).from(users).innerJoin(investorProfiles, eq(investorProfiles.userId, users.id)).where(eq(users.id, id.userId));
+  const [row] = await deps.db.select({ user: users, investor: investorProfiles }).from(users).innerJoin(investorProfiles, eq(investorProfiles.userId, users.id)).where(eq(users.id, id.userId));
   const advisor = await advisorFor(deps, id.investorId);
   const family = await visibleMembers(deps, id);
   return {
@@ -61,9 +62,9 @@ async function profile(deps: Deps, id: Identity) {
     maskedMobile: maskMobile(row.user.mobile),
     email: row.user.email,
     kycStatus: await kycStatus(deps.db, id.userId),
-    preferences: { language: row.user.language, theme: row.user.theme },
+    preferences: { language: row.investor.language, theme: row.investor.theme },
     familyMembers: family.map((m) => ({ memberId: String(m.investorId), name: m.name, relationship: m.relationship, self: m.self })),
-    advisor: { name: advisor.name, arn: advisor.arn, phone: advisor.phone, nextReviewOn: row.nextReviewOn },
+    advisor: { name: advisor.name, arn: advisor.arn, phone: advisor.phone, nextReviewOn: row.investor.nextReviewOn },
   };
 }
 
@@ -72,18 +73,23 @@ async function profile(deps: Deps, id: Identity) {
 // ---------------------------------------------------------------------------
 
 type BankRow = typeof bankAccounts.$inferSelect;
-const shortBank = (name: string) => name.replace(/ Bank$/i, "");
-export const bankLabel = (b: BankRow) => `${shortBank(b.bankName)} ${b.accountNumberMasked}`;
-const MANDATE_LABEL = { UPI_AUTOPAY: "UPI AutoPay", E_NACH: "eNACH" } as const;
+const bankName = (b: BankRow) => b.bankName ?? "Bank account";
+export const bankLabel = (b: BankRow) => `${bankName(b).replace(/ Bank$/i, "")} ${b.accountNumberMasked}`;
+const MANDATE_LABEL = { UPI_AUTOPAY: "UPI AutoPay", ENACH: "eNACH" } as const;
 
-const bankView = (b: BankRow) => ({
+/** NOT_REQUIRED when the exchange does not need our accounts registered; otherwise SYNCED or PENDING. */
+const exchangeState = (deps: Deps, b: BankRow) => (!capabilitiesOf(deps).requiresClientProfile ? "NOT_REQUIRED" : b.exchangeSyncedAt ? "SYNCED" : "PENDING");
+
+const bankView = (deps: Deps, b: BankRow) => ({
   id: String(b.id),
-  bankName: b.bankName,
+  bankName: bankName(b),
   maskedAccount: b.accountNumberMasked,
   ifsc: b.ifscCode,
   accountType: b.accountType,
-  verificationStatus: b.pennyDropStatus,
+  // The bank found the account, but in another name: the app explains this differently from a wrong number.
+  verificationStatus: b.pennyDropStatus === "FAILED" && b.pennyDropNameMatchScore !== null ? "MISMATCH" : b.pennyDropStatus,
   isPrimary: b.isPrimary,
+  exchangeStatus: exchangeState(deps, b),
 });
 
 const bankInput = z.object({
@@ -99,7 +105,7 @@ async function addBank(deps: Deps, id: Identity, input: z.infer<typeof bankInput
   const accountHash = keyedHash(deps.config.hashKey, "bank", input.ifsc, input.accountNumber);
   const mine = eq(bankAccounts.investorId, id.investorId);
   const [existing] = await deps.db.select().from(bankAccounts).where(and(mine, eq(bankAccounts.accountHash, accountHash)));
-  if (existing?.pennyDropStatus === "VERIFIED") return bankView(existing);
+  if (existing?.pennyDropStatus === "VERIFIED") return bankView(deps, existing);
 
   const check = await deps.providers.bank.verifyAccount({ accountNumber: input.accountNumber, ifsc: input.ifsc, holderName: user.name ?? "" });
   const values = {
@@ -126,21 +132,21 @@ async function addBank(deps: Deps, id: Identity, input: z.infer<typeof bankInput
         accountNumberMasked: maskAccount(input.accountNumber.slice(-4)),
         accountHash,
         ifscCode: input.ifsc,
-      }),
+      }).returning({ id: bankAccounts.id }),
     );
   }).catch((err) => {
     if (isDuplicate(err)) throw new ApiError(409, "DUPLICATE_REQUEST", "This account is already being added.");
     throw err;
   });
-  await audit(deps.db, id, "BANK_ACCOUNT_ADDED", "bank_accounts", accountId, { status: check.status });
+  await audit(deps.db, id, "BANK_ACCOUNT_ADDED", "BANK_ACCOUNT", accountId, { status: check.status });
   const [row] = await deps.db.select().from(bankAccounts).where(eq(bankAccounts.id, accountId));
-  return bankView(row);
+  return bankView(deps, row);
 }
 
 type MandateRow = typeof mandates.$inferSelect;
 const mandateView = (m: MandateRow, b: BankRow) => ({
   mandateId: String(m.id),
-  type: m.mandateType === "E_NACH" ? "ENACH" : m.mandateType,
+  type: m.mandateType,
   status: m.status,
   maxAmount: Number(m.maxAmount),
   label: `${MANDATE_LABEL[m.mandateType]} · ${bankLabel(b)}`,
@@ -162,7 +168,8 @@ async function addMandate(deps: Deps, id: Identity, input: z.infer<typeof mandat
   const [bank] = await deps.db.select().from(bankAccounts).where(and(eq(bankAccounts.id, Number(input.bankAccountId)), eq(bankAccounts.investorId, id.investorId)));
   if (!bank) throw notFound("That bank account");
   if (bank.pennyDropStatus !== "VERIFIED") throw new ApiError(409, "BANK_NOT_VERIFIED", "This bank account is not verified yet.");
-  const type = input.type === "ENACH" ? "E_NACH" : "UPI_AUTOPAY";
+  const { type } = input;
+  if (!capabilitiesOf(deps).mandateTypes.includes(type)) throw invalid(`${MANDATE_LABEL[type]} is not available right now. ${type === "UPI_AUTOPAY" ? "Choose eNACH instead." : "Choose UPI AutoPay instead."}`);
   const result = await deps.providers.mandate.create({ reference: reference("SC-MND"), type, maxAmount: input.maxAmount });
   const mandateId = insertId(
     await deps.db.insert(mandates).values({
@@ -170,14 +177,14 @@ async function addMandate(deps: Deps, id: Identity, input: z.infer<typeof mandat
       bankAccountId: bank.id,
       mandateType: type,
       maxAmount: input.maxAmount.toFixed(2),
-      startDate: deps.now(),
+      startDate: istDate(deps.now()),
       providerRef: result.providerRef,
       umrn: result.umrn ?? null,
       authorisationUrl: result.authorisationUrl ?? null,
       status: result.status,
-    }),
+    }).returning({ id: mandates.id }),
   );
-  await audit(deps.db, id, "MANDATE_CREATED", "mandates", mandateId, { type, maxAmount: input.maxAmount });
+  await audit(deps.db, id, "MANDATE_CREATED", "MANDATE", mandateId, { type, maxAmount: input.maxAmount });
   const [row] = await deps.db.select().from(mandates).where(eq(mandates.id, mandateId));
   return mandateView(row, bank);
 }
@@ -204,7 +211,7 @@ export async function paymentOptions(db: Conn, investorId: number) {
     .where(and(eq(mandates.investorId, investorId), eq(mandates.status, "ACTIVE")))
     .orderBy(mandates.id);
   return {
-    mandates: active.map(({ m, b }) => ({ id: `mandate:${m.id}`, label: mandateView(m, b).label, maxAmount: Number(m.maxAmount), bankAccountId: b.id, mandateId: m.id, umrn: m.umrn, method: "MANDATE" as const })),
+    mandates: active.map(({ m, b }) => ({ id: `mandate:${m.id}`, label: mandateView(m, b).label, maxAmount: Number(m.maxAmount), bankAccountId: b.id, mandateId: m.id, umrn: m.umrn, method: m.mandateType })),
     methods: banks.flatMap((b) => [
       { id: `upi:${b.id}`, label: `UPI · ${bankLabel(b)}`, bankAccountId: b.id, method: "UPI" as const },
       { id: `netbanking:${b.id}`, label: `Net banking · ${bankLabel(b)}`, bankAccountId: b.id, method: "NET_BANKING" as const },
@@ -216,28 +223,36 @@ export async function paymentOptions(db: Conn, investorId: number) {
 // Nominees
 // ---------------------------------------------------------------------------
 
+/** The database numbers nominees 1 to 3, the most a mutual fund folio takes. */
+const MAX_NOMINEES = 3;
 const nomineeInput = z.object({
   optOut: z.boolean().default(false),
   nominees: z
     .array(
       z.object({
-        fullName: z.string().trim().min(2, "Enter the nominee's full name.").max(255),
-        relationship: z.string().trim().min(2, "Enter the nominee's relationship to you.").max(64),
+        fullName: z.string().trim().min(2, "Enter the nominee's full name.").max(200),
+        relationship: z.string().trim().min(2, "Enter the nominee's relationship to you.").max(40),
         dateOfBirth: z.string().refine(isRealDate, "Enter the nominee's date of birth."),
         sharePct: z.number().gt(0, "Each nominee needs a share above 0%.").max(100),
-        guardianName: z.string().trim().min(2).max(255).nullish(),
+        guardianName: z.string().trim().min(2).max(200).nullish(),
+        // Optional. Leave it out to keep the PAN already saved for the same person.
+        pan: z.string().trim().toUpperCase().regex(/^[A-Z]{5}[0-9]{4}[A-Z]$/, "Enter a valid PAN, for example ABCDE1234F.").nullish(),
       }),
     )
-    .max(10, "You can add up to 10 nominees.")
+    .max(MAX_NOMINEES, `You can add up to ${MAX_NOMINEES} nominees.`)
     .default([]),
 });
 
+/** The investor's nominees now, for all folios: their rows, or the one row that says they chose none. */
+const current = (investorId: number) => and(eq(nominees.investorId, investorId), isNull(nominees.folioId), isNull(nominees.removedAt));
+
 export async function nomineeState(db: Conn, investorId: number) {
-  const rows = await db.select().from(nominees).where(and(eq(nominees.investorId, investorId), isNull(nominees.removedAt))).orderBy(nominees.id);
-  const [p] = await db.select({ optOut: investorProfiles.nomineeOptOutAt }).from(investorProfiles).where(eq(investorProfiles.id, investorId));
+  const rows = await db.select().from(nominees).where(current(investorId)).orderBy(nominees.position);
   return {
-    optedOut: p?.optOut != null,
-    nominees: rows.map((n) => ({ id: String(n.id), fullName: n.name, relationship: n.relationship, dateOfBirth: n.dateOfBirth, sharePct: Number(n.allocationPct), isMinor: n.isMinor, guardianName: n.guardianName })),
+    optedOut: rows.some((n) => n.optOut),
+    nominees: rows
+      .filter((n) => !n.optOut)
+      .map((n) => ({ id: String(n.id), fullName: n.name ?? "", relationship: n.relationship ?? "Other", dateOfBirth: n.dateOfBirth, sharePct: Number(n.allocationPct), isMinor: n.isMinor, guardianName: n.guardianName, panMasked: n.panMasked })),
   };
 }
 
@@ -245,20 +260,25 @@ async function saveNominees(deps: Deps, id: Identity, input: z.infer<typeof nomi
   if (input.optOut && input.nominees.length) throw invalid("Either add nominees or opt out, not both.");
   if (!input.optOut && !input.nominees.length) throw invalid("Add a nominee, or choose to opt out.");
   const today = istDate(deps.now());
-  const rows = input.nominees.map((n) => {
+  const previous = await deps.db.select().from(nominees).where(current(id.investorId));
+  const panContext = `nominee-pan:${id.investorId}`;
+  const rows = input.nominees.map((n, i) => {
     if (n.dateOfBirth > today) throw invalid("A date of birth cannot be in the future.");
     const isMinor = ageOn(n.dateOfBirth, today) < 18;
     if (isMinor && !n.guardianName) throw invalid(`${n.fullName} is under 18 and needs a guardian.`);
-    return { investorId: id.investorId, name: n.fullName, relationship: n.relationship, dateOfBirth: n.dateOfBirth, allocationPct: n.sharePct.toFixed(2), isMinor, guardianName: isMinor ? n.guardianName! : null };
+    // A PAN that is not sent again stays with the same person (same name and date of birth).
+    const kept = n.pan ? undefined : previous.find((p) => p.name === n.fullName && p.dateOfBirth === n.dateOfBirth && p.idDocumentType === "PAN");
+    const pan = n.pan ? { panEncrypted: encryptText(deps.config.encryptionKey, n.pan, panContext), panMasked: maskPan(n.pan) } : { panEncrypted: kept?.panEncrypted ?? null, panMasked: kept?.panMasked ?? null };
+    const idDocumentType = pan.panEncrypted ? ("PAN" as const) : null;
+    return { investorId: id.investorId, position: i + 1, idDocumentType, name: n.fullName, relationship: n.relationship, dateOfBirth: n.dateOfBirth, allocationPct: n.sharePct.toFixed(2), isMinor, guardianName: isMinor ? n.guardianName! : null, ...pan };
   });
   // Added up in hundredths, so 33.33 + 33.33 + 33.34 is exactly 100.
   if (rows.length && rows.reduce((sum, r) => sum + Math.round(Number(r.allocationPct) * 100), 0) !== 10_000) throw invalid("Nominee shares must add up to 100%.");
   await deps.db.transaction(async (tx) => {
     await tx.select({ id: investorProfiles.id }).from(investorProfiles).where(eq(investorProfiles.id, id.investorId)).for("update");
-    await tx.update(nominees).set({ removedAt: deps.now() }).where(and(eq(nominees.investorId, id.investorId), isNull(nominees.removedAt)));
-    if (rows.length) await tx.insert(nominees).values(rows);
-    await tx.update(investorProfiles).set({ nomineeOptOutAt: input.optOut ? deps.now() : null }).where(eq(investorProfiles.id, id.investorId));
-    await audit(tx, id, input.optOut ? "NOMINEE_OPT_OUT" : "NOMINEES_SAVED", "investor_profiles", id.investorId, rows);
+    await tx.update(nominees).set({ removedAt: deps.now() }).where(current(id.investorId));
+    await tx.insert(nominees).values(input.optOut ? [{ investorId: id.investorId, optOut: true }] : rows);
+    await audit(tx, id, input.optOut ? "NOMINEE_OPT_OUT" : "NOMINEES_SAVED", "INVESTOR_PROFILE", id.investorId, rows);
   });
   return nomineeState(deps.db, id.investorId);
 }
@@ -270,13 +290,12 @@ export function investorsRouter(deps: Deps): Router {
   r.put("/preferences", handle(async (req) => {
     const b = parse(z.object({ language: z.enum(["en", "hi", "mr"]).optional(), theme: z.enum(["light", "dark", "rose"]).optional() }), req.body);
     if (!b.language && !b.theme) throw invalid("Choose a language or a theme.");
-    await deps.db.update(users).set(b).where(eq(users.id, me(req).userId));
-    const [u] = await deps.db.select({ language: users.language, theme: users.theme }).from(users).where(eq(users.id, me(req).userId));
-    return u;
+    const [saved] = await deps.db.update(investorProfiles).set(b).where(eq(investorProfiles.id, me(req).investorId)).returning({ language: investorProfiles.language, theme: investorProfiles.theme });
+    return saved;
   }));
   r.get("/bank-accounts", handle(async (req) => {
     const rows = await deps.db.select().from(bankAccounts).where(eq(bankAccounts.investorId, me(req).investorId)).orderBy(desc(bankAccounts.isPrimary), bankAccounts.id);
-    return { items: rows.map(bankView) };
+    return { items: rows.map((b) => bankView(deps, b)) };
   }));
   r.post("/bank-accounts", handle((req) => addBank(deps, me(req), parse(bankInput, req.body)), 201));
   r.get("/mandates", handle(async (req) => {

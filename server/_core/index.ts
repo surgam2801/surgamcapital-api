@@ -13,25 +13,15 @@ import { createApiRouter, createDeps } from "../api";
 import { startJobs } from "../api/jobs";
 import type { Deps } from "../api/deps";
 
-/** The mobile API needs settings the web app does not. Without them it stays off and says why. */
-function openMobileApi(): Deps | null {
-  try {
-    return createDeps();
-  } catch (err) {
-    console.error(`[api/v1] switched off: ${(err as Error).message}`);
-    return null;
-  }
-}
-
-async function startServer() {
+/** The whole HTTP app: the REST API for the apps under /api/v1 and tRPC for the web app. */
+export async function createApp() {
   const app = express();
-  const server = createServer(app);
 
   app.use(createCorsMiddleware());
   app.use(clearLegacySessionCookie());
 
   // Before the 50 MB parsers below: this API sets its own, smaller limits.
-  const mobile = openMobileApi();
+  const mobile = await openMobileApi();
   if (mobile) {
     app.set("trust proxy", mobile.config.trustProxy);
     app.use("/api/v1", createApiRouter(mobile));
@@ -58,7 +48,22 @@ async function startServer() {
       createContext,
     }),
   );
+  return { app, mobile };
+}
 
+/** The mobile API needs settings the web app does not. Without them it stays off and says why. */
+async function openMobileApi(): Promise<Deps | null> {
+  try {
+    return await createDeps();
+  } catch (err) {
+    console.error(`[api/v1] switched off: ${(err as Error).message}`);
+    return null;
+  }
+}
+
+async function startServer() {
+  const { app, mobile } = await createApp();
+  const server = createServer(app);
   const port = parseInt(process.env.PORT || "3000");
   server.listen(port, () => {
     console.log(`[api] server listening on ${port}`);
@@ -68,6 +73,9 @@ async function startServer() {
   });
 }
 
-startServer().catch((err: Error) => {
-  console.error(`[api] server failed to start: ${err.message}`);
-});
+// On AWS Lambda the handler in server/lambda.ts builds the app instead, and nothing listens on a port.
+if (!process.env.AWS_LAMBDA_FUNCTION_NAME) {
+  startServer().catch((err: Error) => {
+    console.error(`[api] server failed to start: ${err.message}`);
+  });
+}

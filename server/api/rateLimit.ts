@@ -36,7 +36,7 @@ export async function limit(deps: Deps, name: LimitName, key: string): Promise<v
   await deps.db
     .insert(rateLimits)
     .values({ bucket, hits: 1, expiresAt: new Date(deps.now().getTime() + windowMs) })
-    .onDuplicateKeyUpdate({ set: { hits: sql`${rateLimits.hits} + 1` } });
+    .onConflictDoUpdate({ target: rateLimits.bucket, set: { hits: sql`${rateLimits.hits} + 1` } });
   const [row] = await deps.db.select({ hits: rateLimits.hits }).from(rateLimits).where(eq(rateLimits.bucket, bucket));
   if (row.hits > max) throw new ApiError(429, "TOO_MANY_ATTEMPTS", "Too many attempts. Please wait a while and try again.");
 }

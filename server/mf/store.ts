@@ -1,6 +1,6 @@
 // Persistence for investors, orders, SIPs and goals.
 // Local default: a JSON file in .data/ so the app runs without a database server.
-// Production: implement the same Store interface on MySQL with the Drizzle schema in drizzle/schema.ts.
+// Production: implement the same Store interface on PostgreSQL with the Drizzle schema in drizzle/schema.ts.
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";

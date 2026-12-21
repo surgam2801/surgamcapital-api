@@ -1,23 +1,24 @@
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { Router, type Request } from "express";
 import { z } from "zod";
-import { holdings, investmentGoals, investorProfiles, orderBaskets, orders, otpChallenges, payments, recurringPlans, schemes, transactions, users } from "../../drizzle/schema";
+import { folios, holdings, investmentGoals, investorProfiles, orderBaskets, orders, otpChallenges, payments, recurringPlans, schemes, transactions, users } from "../../drizzle/schema";
 import { getScheme } from "../mf/amfi";
 import { audit, requestInfo, type RequestInfo } from "./audit";
 import { me, requireAuth, type Identity } from "./auth";
 import { capabilitiesOf } from "./capabilities";
 import { canonical, reference, sha256 } from "./crypto";
-import { addBusinessDays, addMonths, istDate, istMidnight, nextSipDate } from "./dates";
+import { addBusinessDays, addMonths, istDate, nextSipDate } from "./dates";
 import { insertId, isDuplicate, type Tx } from "./db";
 import type { Deps } from "./deps";
 import { hasExchangeProfile, requireClientProfile } from "./exchangeProfile";
 import { browseGroup, isExchangeTraded, schemeClass } from "./fundData";
 import { schemeRow } from "./funds";
+import { openGoals } from "./goals";
 import { ApiError, handle, invalid, notFound, pageOf, pageQuery, parse } from "./http";
 import { advisorFor, nomineeState, paymentOptions, requireKyc } from "./investors";
 import { findChallenge, issueOtp, useOtp } from "./otp";
 import { buildPosition, round2 } from "./positions";
-import { startPayment, submitQueued, toTxn } from "./settlement";
+import { OPEN, startPayment, submitQueued, toTxn } from "./settlement";
 
 const MINIMUM = { SIP: 500, LUMPSUM: 1000 };
 /** Below this no fund accepts a purchase. A fund's own minimum applies when we know it. */
@@ -83,13 +84,13 @@ async function preparePurchase(deps: Deps, id: Identity, input: z.infer<typeof p
 
   const goalId = input.goalId ? Number(input.goalId) : null;
   if (goalId !== null) {
-    const [goal] = await deps.db.select({ id: investmentGoals.id }).from(investmentGoals).where(and(eq(investmentGoals.id, goalId), eq(investmentGoals.investorId, id.investorId)));
+    const [goal] = await deps.db.select({ id: investmentGoals.id }).from(investmentGoals).where(openGoals(id.investorId, goalId));
     if (!goal) throw notFound("That goal");
   }
 
   const options = await paymentOptions(deps.db, id.investorId);
   const chosen = <T extends { id: string; label: string }>(list: T[]) => list.find((o) => (input.paymentMethodId ? o.id === input.paymentMethodId : o.label === input.payment));
-  let pay: { id: string; bankAccountId: number; mandateId: number | null; method: "UPI" | "NET_BANKING" | "MANDATE" };
+  let pay: { id: string; bankAccountId: number; mandateId: number | null; method: (typeof payments.$inferSelect)["method"] };
   if (isSip) {
     if (!options.mandates.length) throw new ApiError(409, "MANDATE_REQUIRED", "Set up a bank mandate before you start a SIP.");
     const m = chosen(options.mandates);
@@ -116,7 +117,8 @@ async function prepareRedemption(deps: Deps, id: Identity, input: z.infer<typeof
     .select({ h: holdings, s: schemes })
     .from(holdings)
     .innerJoin(schemes, eq(schemes.id, holdings.schemeId))
-    .where(and(eq(holdings.id, Number(input.holdingId)), eq(holdings.investorId, id.investorId)));
+    .innerJoin(folios, eq(folios.id, holdings.folioId))
+    .where(and(eq(holdings.id, Number(input.holdingId)), eq(folios.investorId, id.investorId)));
   if (!row) throw notFound("That holding");
   const options = await paymentOptions(deps.db, id.investorId);
   if (!options.methods.length) throw new ApiError(409, "BANK_ACCOUNT_REQUIRED", "Add a verified bank account to receive the money.");
@@ -132,23 +134,24 @@ async function redemptionSize(deps: Deps, tx: Tx, r: Redemption) {
   const position = buildPosition(txns.map(toTxn));
   const live = await getScheme(r.scheme.amfiCode);
   const nav = live?.nav ?? Number(r.holding.lastNav);
-  const elss = live ? browseGroup(live) === "ELSS" : schemeClass(r.scheme.subCategory) === "ELSS";
+  const elss = live ? browseGroup(live) === "ELSS" : schemeClass(r.scheme.subCategory ?? "") === "ELSS";
   const locked = elss ? position.lots.filter((l) => addMonths(l.date, 36) > today).reduce((n, l) => n + l.units, 0) : 0;
   const open = await tx
     .select({ units: orders.units, amount: orders.amount })
     .from(orders)
-    .where(and(eq(orders.folioId, folioId), eq(orders.schemeId, schemeId), eq(orders.orderType, "REDEMPTION"), inArray(orders.exchangeStatus, ["QUEUED", "SUBMITTED", "ACCEPTED"])));
+    .innerJoin(orderBaskets, eq(orderBaskets.id, orders.basketId))
+    .where(and(eq(orders.folioId, folioId), eq(orders.schemeId, schemeId), eq(orderBaskets.mode, "REDEMPTION"), inArray(orders.exchangeStatus, OPEN)));
   const pending = open.reduce((n, o) => n + (o.units !== null ? Number(o.units) : Number(o.amount) / nav), 0);
   const free = Math.max(0, Math.floor((position.units - locked - pending + 1e-9) * 10_000) / 10_000);
   if (free <= 0) {
     const why = locked > 0 ? "These units are locked in for 3 years from the date you bought them." : "You have no units left to redeem in this fund.";
     throw new ApiError(409, "NOTHING_TO_REDEEM", why);
   }
-  const { amount, units } = r.input;
+  const { amount, units, all } = r.input;
   if ((units !== undefined && units > free) || (amount !== undefined && amount > free * nav)) {
     throw new ApiError(409, "NOT_ENOUGH_UNITS", `You can redeem up to ${free} units, worth about ${rupees(Math.floor(free * nav))}.`);
   }
-  return amount !== undefined ? { amount: round2(amount).toFixed(2), units: null } : { amount: null, units: (units ?? free).toFixed(4) };
+  return amount !== undefined ? { amount: round2(amount).toFixed(2), units: null } : { amount: null, units: (units ?? free).toFixed(4), redeemAll: all === true };
 }
 
 // ---------------------------------------------------------------------------
@@ -234,19 +237,19 @@ async function create(deps: Deps, id: Identity, order: Purchase | Redemption, ke
   const { partnerId } = await advisorFor(deps, id.investorId);
   const ref = reference("SC-ORD");
   // The app has no risk questionnaire yet, so suitability is recorded as not assessed.
-  const common = { investorId: id.investorId, partnerId, approvalStatus: "APPROVED" as const, approvedAt: now, approvalChannel: "SMS_OTP" as const, suitabilityStatus: "NOT_ASSESSED" as const };
+  const common = { approvalStatus: "APPROVED" as const, approvedAt: now, approvalChannel: "SMS_OTP" as const, suitabilityStatus: "NOT_ASSESSED" as const };
 
   const placed = await deps.db.transaction(async (tx) => {
-    const head = { ...keys, reference: ref, investorId: id.investorId, partnerId, requestHash: order.hash };
+    const head = { ...keys, reference: ref, investorId: id.investorId, partnerId, requestHash: order.hash, euinDeclared: false, otpVerifiedAt: now };
     let basketId: number;
     let paymentId: number | null = null;
     if (order.kind === "REDEMPTION") {
       // Locked, so two redemptions cannot both claim the same units.
       await tx.select({ id: investorProfiles.id }).from(investorProfiles).where(eq(investorProfiles.id, id.investorId)).for("update");
       const size = await redemptionSize(deps, tx, order);
-      const payoutDays = schemeClass(order.scheme.subCategory) === "Liquid" ? 1 : 3;
+      const payoutDays = schemeClass(order.scheme.subCategory ?? "") === "Liquid" ? 1 : 3;
       basketId = insertId(await tx.insert(orderBaskets).values({ ...head, mode: "REDEMPTION", totalAmount: size.amount, status: "PROCESSING", expectedPayoutOn: addBusinessDays(today, payoutDays) }).returning({ id: orderBaskets.id }));
-      await tx.insert(orders).values({ ...common, ...size, orderNumber: `${ref}-1`, basketId, schemeId: order.scheme.id, folioId: order.holding.folioId, orderType: "REDEMPTION" });
+      await tx.insert(orders).values({ ...common, ...size, orderNumber: `${ref}-1`, basketId, schemeId: order.scheme.id, folioId: order.holding.folioId });
     } else {
       const isSip = order.mode === "SIP";
       const firstDebitOn = isSip ? nextSipDate(order.sipDay!, today) : today;
@@ -259,11 +262,9 @@ async function create(deps: Deps, id: Identity, order: Purchase | Redemption, ke
             ...common,
             orderNumber: `${ref}-${i + 1}`,
             basketId,
-            goalId: order.goalId,
             schemeId: line.schemeRowId,
-            orderType: isSip ? "SIP" : "PURCHASE",
             amount: line.amount.toFixed(2),
-            exchangeStatus: isSip ? "ACCEPTED" : "QUEUED", // a SIP order only registers the plan
+            exchangeStatus: isSip ? "SUBMITTED" : "QUEUED", // a SIP order only registers the plan
           }).returning({ id: orders.id }),
         );
         if (isSip) {
@@ -274,12 +275,13 @@ async function create(deps: Deps, id: Identity, order: Purchase | Redemption, ke
             investorId: id.investorId,
             partnerId,
             schemeId: line.schemeRowId,
-            mandateId: order.pay.mandateId,
+            mandateId: order.pay.mandateId!,
             executionDay: order.sipDay!,
             amount: line.amount.toFixed(2),
-            stepUpPct: order.stepUp.toFixed(2),
+            ...(order.stepUp > 0 ? { stepUpPct: order.stepUp.toFixed(2), stepUpFrequency: "YEARLY" as const } : {}),
             startDate: firstDebitOn,
-            nextRunDate: istMidnight(firstDebitOn),
+            nextRunDate: firstDebitOn,
+            status: "ACTIVE",
           });
         }
       }
@@ -289,7 +291,7 @@ async function create(deps: Deps, id: Identity, order: Purchase | Redemption, ke
         );
       }
     }
-    await audit(tx, id, "ORDER_PLACED", "order_baskets", basketId, { hash: order.hash }, info);
+    await audit(tx, id, "ORDER_PLACED", "ORDER", basketId, { hash: order.hash }, info);
     return { basketId, paymentId };
   });
 
@@ -308,6 +310,9 @@ async function create(deps: Deps, id: Identity, order: Purchase | Redemption, ke
 // ---------------------------------------------------------------------------
 // Reading
 // ---------------------------------------------------------------------------
+
+/** The exchange has accepted an order once it gave it a number. A SIP order only registers the plan, so it is accepted at once. */
+const lineStatus = (b: Basket, o: typeof orders.$inferSelect) => (o.exchangeStatus === "SUBMITTED" && (o.exchangeRefId || b.mode === "SIP") ? "ACCEPTED" : o.exchangeStatus);
 
 async function views(deps: Deps, baskets: Basket[]) {
   if (!baskets.length) return [];
@@ -337,14 +342,14 @@ async function views(deps: Deps, baskets: Basket[]) {
           schemeName: s.schemeName,
           amount: n(o.amount),
           units: n(o.units),
-          status: o.exchangeStatus,
+          status: lineStatus(b, o),
           reason: o.rejectionReason,
           allottedUnits: n(o.allottedUnits),
           allottedNav: n(o.allottedNav),
           allottedAmount: n(o.allottedAmount),
           allottedOn: o.allottedOn,
           // Where to confirm the order with the fund house, while it waits for that.
-          authUrl: ["SUBMITTED", "ACCEPTED"].includes(o.exchangeStatus) ? o.authUrl : null,
+          authUrl: o.exchangeStatus === "SUBMITTED" ? o.authUrl : null,
         })),
     };
   });
@@ -360,7 +365,7 @@ async function exchangeSetup(deps: Deps, id: Identity) {
     profileComplete: !c.requiresClientProfile || (await hasExchangeProfile(deps.db, id.investorId)),
     payAfterOrder: c.paymentAfterOrder,
     sip: c.sip,
-    mandateTypes: c.mandateTypes.map((t) => (t === "E_NACH" ? "ENACH" : t)),
+    mandateTypes: c.mandateTypes,
   };
 }
 

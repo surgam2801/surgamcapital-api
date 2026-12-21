@@ -47,7 +47,7 @@ export function mockProviders(opts: { reviewSeconds?: number; now?: () => Date }
       async verifyAccount({ accountNumber, ifsc }) {
         const bankName = BANKS[ifsc.slice(0, 4)] ?? `${ifsc.slice(0, 4)} (sample bank)`;
         if (accountNumber.endsWith("0000")) return { status: "FAILED", bankName, nameMatchScore: null };
-        if (accountNumber.endsWith("9999")) return { status: "MISMATCH", bankName, nameMatchScore: 12 };
+        if (accountNumber.endsWith("9999")) return { status: "FAILED", bankName, nameMatchScore: 12 };
         return { status: "VERIFIED", bankName, nameMatchScore: 100 };
       },
     },

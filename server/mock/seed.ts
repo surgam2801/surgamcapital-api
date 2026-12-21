@@ -16,15 +16,17 @@ import {
   investorProfiles,
   jobLocks,
   kycApplications,
+  orderBaskets,
+  orders,
   partnerProfiles,
   payments,
+  recurringPlans,
   schemeRecommendations,
   sipInstalments,
   supportConversations,
   supportMessages,
   targetAllocations,
   transactions,
-  userCredentials,
   users,
 } from "../../drizzle/schema";
 import type { ApiConfig } from "../api/config";
@@ -114,10 +116,9 @@ async function run(config: ApiConfig, db: Db, realNow: Date, log: (line: string)
   const ids = async (username: string) => {
     const [row] = await db
       .select({ userId: users.id, investorId: investorProfiles.id })
-      .from(userCredentials)
-      .innerJoin(users, eq(users.id, userCredentials.userId))
+      .from(users)
       .innerJoin(investorProfiles, eq(investorProfiles.userId, users.id))
-      .where(eq(userCredentials.username, username));
+      .where(eq(users.username, username));
     return row;
   };
 
@@ -135,19 +136,18 @@ async function run(config: ApiConfig, db: Db, realNow: Date, log: (line: string)
   const giveAdvisor = async (username: string) => db.update(investorProfiles).set({ partnerId }).where(eq(investorProfiles.id, (await ids(username)).investorId));
   on(start, async () => {
     const phone = "+915555550100"; // not a number anybody can have
-    advisorId = insertId(await db.insert(users).values({ mobile: phone, email: "rahul.kumar@example.com", name: "Rahul Kumar", role: "PARTNER_MFD" }).returning({ id: users.id }));
+    advisorId = insertId(await db.insert(users).values({ username: "rahul.kumar", mobile: phone, email: "rahul.kumar@example.com", name: "Rahul Kumar", role: "ADVISOR", status: "ACTIVE" }).returning({ id: users.id }));
     partnerId = insertId(
       await db.insert(partnerProfiles).values({
         userId: advisorId,
         partnerCode: "MOCK_PUNE_001",
         businessName: "Kumar Wealth (sample)",
         arn: "ARN-000001",
-        arnExpiryDate: istMidnight(addMonths(today, 20)),
+        arnExpiryDate: addMonths(today, 20),
         euin: "E000001",
         nismNumber: "MOCK-NISM-001",
-        nismExpiryDate: istMidnight(addMonths(today, 14)),
+        nismExpiryDate: addMonths(today, 14),
         phone,
-        complianceStatus: "APPROVED",
         complianceApprovedAt: world.now,
       }).returning({ id: partnerProfiles.id }),
     );
@@ -188,7 +188,7 @@ async function run(config: ApiConfig, db: Db, realNow: Date, log: (line: string)
       for (const [i, [slot, share]] of there.entries()) {
         const pct = i === there.length - 1 ? left : Math.round((share / sum) * 100);
         left -= pct;
-        await db.insert(goalPlanLines).values({ goalId: Number(goals[key]), schemeId: await rowId(slot), sharePct: pct.toFixed(2), setByUserId: advisorId });
+        await db.insert(goalPlanLines).values({ goalId: Number(goals[key]), schemeId: await rowId(slot), sharePct: pct.toFixed(2), setByUserId: advisorId, validFrom: istDate(world.now) });
       }
     };
     await choose("education", [["large", 50], ["largeMid", 30], ["gold", 20]]);
@@ -282,10 +282,10 @@ async function run(config: ApiConfig, db: Db, realNow: Date, log: (line: string)
     const amount = 20_000;
     for (const [slot, type] of [["large", "SWITCH_OUT"], ["largeMid", "SWITCH_IN"]] as const) {
       const schemeId = await rowId(slot);
-      const [held] = await db.select({ folioId: holdings.folioId }).from(holdings).where(and(eq(holdings.investorId, investorId), eq(holdings.schemeId, schemeId)));
+      const [held] = await db.select({ folioId: holdings.folioId }).from(holdings).innerJoin(folios, eq(folios.id, holdings.folioId)).where(and(eq(folios.investorId, investorId), eq(holdings.schemeId, schemeId)));
       const { date, nav } = world.prices.get(funds[slot]!.code)!.filter((p) => p.date <= istDate(world.now)).at(-1)!;
       const units = Math.floor((amount / nav) * 10_000) / 10_000;
-      await db.insert(transactions).values({ investorId, folioId: held.folioId, schemeId, type, tradeDate: date, amount: amount.toFixed(2), units: units.toFixed(4), nav: nav.toFixed(4), source: "REGISTRAR", sourceRef: `MOCK-${type}-1` });
+      await db.insert(transactions).values({ folioId: held.folioId, schemeId, type, tradeDate: date, amount: amount.toFixed(2), units: units.toFixed(4), nav: nav.toFixed(4), source: "REGISTRAR", sourceRef: `MOCK-${type}-1` });
     }
   }
 
@@ -310,7 +310,6 @@ async function run(config: ApiConfig, db: Db, realNow: Date, log: (line: string)
     ];
     const familyGroupId = insertId(await db.insert(familyGroups).values({ primaryInvestorId: people[0].investorId, groupName: "Nair family" }).returning({ id: familyGroups.id }));
     await db.insert(familyGroupMembers).values(people.map((p) => ({ familyGroupId, ...p })));
-    for (const p of people) await db.update(investorProfiles).set({ familyGroupId }).where(eq(investorProfiles.id, p.investorId));
   });
 
   // People who are still on their way in -----------------------------------------
@@ -328,13 +327,13 @@ async function run(config: ApiConfig, db: Db, realNow: Date, log: (line: string)
       ["liquid", false, "A place for an emergency fund."],
     ];
     for (const [i, [slot, isCorePick, note]] of notes.entries()) {
-      if (funds[slot]) await db.insert(schemeRecommendations).values({ schemeId: await rowId(slot), note: `Sample note: ${note}`, isCorePick, sortOrder: i + 1 });
+      if (funds[slot]) await db.insert(schemeRecommendations).values({ schemeId: await rowId(slot), note: `Sample note: ${note}`, isCorePick, sortOrder: i + 1, validFrom: istDate(world.now) });
     }
   });
 
   // --- Live through it ----------------------------------------------------------
   const clock = (day: string, hour: number) => void (world.now = new Date(istMidnight(day).getTime() + hour * HOUR));
-  const jobTables = [sipInstalments, payments, transactions, folios, holdings];
+  const jobTables = [recurringPlans, sipInstalments, orderBaskets, orders, payments, transactions, folios, holdings];
   try {
     log(`investing from ${start} to ${today}`);
     for (let day = start; day < today; day = addDays(day, 1)) {

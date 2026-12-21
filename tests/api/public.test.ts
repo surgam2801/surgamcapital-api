@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
-import { benchmarkIndexValues, contentItems, rateLimits, schemeCommissionRates, schemeRecommendations, schemeReturns, schemes } from "../../drizzle/schema";
+import { assistantTopics, benchmarkIndexValues, contentItems, rateLimits, schemeBenchmarks, schemeCommissionRates, schemeRecommendations, schemeReturns, schemes } from "../../drizzle/schema";
 import { refreshReturns, schemeRow } from "../../server/api/funds";
 import { historyService } from "./fakeFunds";
 import { signUp, startApi, type Harness } from "./harness";
@@ -31,21 +31,22 @@ describe("funds", () => {
   });
 
   it("stores returns ahead of time, and only redoes those that are out of date", async () => {
-    const at = async () => Object.fromEntries((await h.deps.db.select().from(schemeReturns)).map((r) => [r.amfiCode, r.updatedAt.toISOString()]));
+    const at = async () => Object.fromEntries((await h.deps.db.select({ code: schemes.amfiCode, at: schemeReturns.updatedAt }).from(schemeReturns).innerJoin(schemes, eq(schemes.id, schemeReturns.schemeId))).map((r) => [r.code, r.at.toISOString()]));
     await refreshReturns(h.deps);
     const first = await at();
+    const mine = eq(schemeReturns.schemeId, (await schemeRow(h.deps.db, "1004")).id);
     expect(Object.keys(first)).toHaveLength(7);
     h.setNow("2026-12-13T06:00:00Z");
-    await h.deps.db.update(schemeReturns).set({ navDate: "2026-12-10" }).where(eq(schemeReturns.amfiCode, "1004"));
+    await h.deps.db.update(schemeReturns).set({ navDate: "2026-12-10", updatedAt: new Date(first["1004"]) }).where(mine);
     await refreshReturns(h.deps);
     const second = await at();
     // An outage must not wipe out returns we already have.
     historyService.down = true;
     h.setNow("2026-12-13T16:00:00Z");
-    await h.deps.db.update(schemeReturns).set({ navDate: "2026-12-10" }).where(eq(schemeReturns.amfiCode, "1004"));
+    await h.deps.db.update(schemeReturns).set({ navDate: "2026-12-10", updatedAt: new Date(first["1004"]) }).where(mine);
     await refreshReturns(h.deps);
     historyService.down = false;
-    const [kept] = await h.deps.db.select().from(schemeReturns).where(eq(schemeReturns.amfiCode, "1004"));
+    const [kept] = await h.deps.db.select().from(schemeReturns).where(mine);
     expect(kept.navDate).toBe("2026-12-10");
     expect((kept.metricsJson as { period: string; value: number | null }[]).find((m) => m.period === "1Y")?.value).toBeGreaterThan(0);
     h.setNow("2026-12-12T06:00:00Z");
@@ -72,12 +73,13 @@ describe("funds", () => {
 
   it("adds curated details, and keeps the advisor's fields where the app looks", async () => {
     const row = await schemeRow(h.deps.db, "1001");
-    await h.deps.db.update(schemes).set({ expenseRatio: "1.050", riskometerLevel: 6, minSipAmount: "500.00", benchmarkCode: "N100", exitLoad: "1% within a year" }).where(eq(schemes.id, row.id));
-    await h.deps.db.insert(schemeRecommendations).values({ schemeId: row.id, note: "Steady large-cap core.", isCorePick: true });
+    await h.deps.db.update(schemes).set({ expenseRatio: "1.050", riskometerLevel: 6, minSipAmount: "500.00", exitLoad: "1% within a year" }).where(eq(schemes.id, row.id));
+    await h.deps.db.insert(schemeBenchmarks).values({ schemeId: row.id, name: "Nifty 100", code: "N100" });
+    await h.deps.db.insert(schemeRecommendations).values({ schemeId: row.id, note: "Steady large-cap core.", isCorePick: true, validFrom: "2026-01-01" });
     await h.deps.db.insert(schemeCommissionRates).values({ schemeId: row.id, trailPct: "0.500", effectiveFrom: "2026-01-01" });
     const d = await get("/mutual-funds/schemes/1001");
     expect(d.scheme).toMatchObject({ riskometer: "VERY_HIGH", expenseRatio: 1.05, corePick: true, advisorNote: "Steady large-cap core.", advisorServiceShare: "0.5% a year" });
-    expect(d).toMatchObject({ minimumSip: 500, exitLoad: "1% within a year", performance: expect.any(Array) });
+    expect(d).toMatchObject({ benchmarkName: "Nifty 100", minimumSip: 500, exitLoad: "1% within a year", performance: expect.any(Array) });
     expect(await ids("riskLevel=VERY_HIGH")).toEqual(["1001"]);
     expect(await ids("maxExpenseRatio=1")).toEqual([]);
     expect((await get("/mutual-funds/featured")).items.map((i: any) => i.id)).toEqual(["1001"]);
@@ -132,9 +134,9 @@ describe("content and support", () => {
     expect((await get("/content/articles/understanding-sip")).sections).toHaveLength(2);
     expect((await h.call("GET", "/content/articles/nope")).status).toBe(404);
     expect((await get("/content/pages/risk")).version).toBe(0);
-    const item = { itemType: "PAGE" as const, slug: "privacy", title: "Privacy", bodyJson: { body: "Final text" } };
-    await h.deps.db.insert(contentItems).values([{ ...item, version: 1, publishedAt: new Date("2026-01-01") }, { ...item, version: 2, bodyJson: { body: "Draft" } }, { ...item, language: "hi", version: 1, title: "गोपनीयता", publishedAt: new Date("2026-01-01") }]);
-    expect(await get("/content/pages/privacy")).toMatchObject({ body: "Final text", version: 1 });
+    const item = { itemType: "PAGE" as const, slug: "privacy", title: "Privacy", bodyJson: [{ heading: "Privacy", body: "Final text" }, { heading: "Your rights", body: "Ask us" }] };
+    await h.deps.db.insert(contentItems).values([{ ...item, version: 1, publishedAt: new Date("2026-01-01") }, { ...item, version: 2, bodyJson: [{ heading: "Privacy", body: "Draft" }] }, { ...item, language: "hi", version: 1, title: "गोपनीयता", publishedAt: new Date("2026-01-01") }]);
+    expect(await get("/content/pages/privacy")).toMatchObject({ body: "Final text\n\nYour rights\nAsk us", version: 1 });
     expect((await get("/content/pages/privacy?lang=hi")).title).toBe("गोपनीयता");
     expect((await get("/content/pages/privacy?lang=mr")).title).toBe("Privacy");
   });
@@ -148,7 +150,7 @@ describe("content and support", () => {
     const { token } = await signUp(h, "sakhi1");
     expect((await h.call("POST", "/assistant/messages", { token, body: { text: "kyc", language: "en" } })).body.data.text).toContain("have not started");
     expect((await h.call("POST", "/assistant/messages", { token: "stale", body: { text: "kyc" } })).status).toBe(401);
-    await h.deps.db.insert(contentItems).values({ itemType: "ASSISTANT_TOPIC", slug: "redeem", language: "hi", title: "Redeem", bodyJson: { keywords: ["पैसे"], text: "हिंदी उत्तर" }, publishedAt: new Date("2026-01-01") });
+    await h.deps.db.insert(assistantTopics).values({ code: "REDEEM", language: "hi", keywords: ["पैसे"], answer: "हिंदी उत्तर" });
     expect((await ask("मेरे पैसे कब मिलेंगे", "hi")).text).toBe("हिंदी उत्तर");
   });
 

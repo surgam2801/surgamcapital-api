@@ -261,7 +261,7 @@ The `/api/v1` response shapes (`views()` in `orders.ts`, `view()` in `sips.ts`) 
 
 ---
 
-## 5. Data model changes (new migration, after `0003`)
+## 5. Data model changes (new migration in `surgamcapital-db`)
 
 | Table | Change |
 |---|---|

@@ -8,7 +8,6 @@
 | --- | --- | --- |
 | `lambda.http` | API Gateway HTTP API, every path | The whole app: `/api/v1` (mobile and web REST), `/api/trpc`, `/api/health` |
 | `lambda.jobs` | EventBridge schedules | `main` every 5 min, `returns` every 15 min, `fund-scores` hourly, `bse-ping` every 30 min |
-| `lambda.jobs` | By hand, `{"job":"migrate"}` | Applies `drizzle/migrations` to the database, once per deploy |
 
 The jobs take a database lock, so two runs of the same job never overlap.
 
@@ -21,18 +20,19 @@ The jobs take a database lock, so two runs of the same job never overlap.
 
 ## Deploy
 
+Create or change the tables first, from `surgamcapital-db` as `surgam_owner`. The API refuses a database that does not match it.
+
 ```sh
 pnpm build:lambda
 cd infra
 sam deploy --parameter-overrides "Stage=dev SecretName=surgam/dev/api SubnetIds=subnet-a,subnet-b SecurityGroupIds=sg-x"
-aws lambda invoke --function-name surgam-jobs-dev --payload '{"job":"migrate"}' --cli-binary-format raw-in-base64-out out.json
 ```
 
 Then point the apps at the `ApiUrl` output: `VITE_API_BASE_URL` for web, `API_BASE_URL` for mobile builds. From CI, deploy with GitHub OIDC rather than stored keys.
 
 ## Questionnaire version 2
 
-The behaviour-based risk questionnaire is not switched on by a deploy. After migrating:
+The behaviour-based risk questionnaire is not switched on by a deploy. After the tables are up to date:
 
 ```sh
 pnpm risk add-v2                                # adds it as a draft and prints its number

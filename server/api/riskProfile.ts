@@ -12,6 +12,7 @@ import { audit } from "./audit";
 import { me, requireAuth, type Identity } from "./auth";
 import { addMonths, istDate, istMidnight } from "./dates";
 import type { Deps } from "./deps";
+import { openGoals } from "./goals";
 import { ApiError, handle, parse } from "./http";
 import { activeRules, ALL_SECTIONS, assess, modelPortfolio, rulesOf, say, tierFor, type Answers, type Language } from "./riskRules";
 
@@ -40,7 +41,7 @@ async function current(deps: Deps, id: Identity) {
   const [row] = await deps.db.select().from(riskProfiles).where(eq(riskProfiles.investorId, id.investorId)).orderBy(desc(riskProfiles.id)).limit(1);
   if (!row) return { profile: null };
   const rules = await rulesOf(deps.db, row.version);
-  const goals = await deps.db.select().from(investmentGoals).where(eq(investmentGoals.investorId, id.investorId)).orderBy(asc(investmentGoals.id));
+  const goals = await deps.db.select().from(investmentGoals).where(openGoals(id.investorId)).orderBy(asc(investmentGoals.id));
   const year = Number(istDate(deps.now()).slice(0, 4));
   return {
     profile: {
@@ -56,7 +57,7 @@ async function current(deps: Deps, id: Identity) {
       validUntil: istDate(row.expiresAt),
       expired: row.expiresAt <= deps.now(),
       goals: goals.map((g) => {
-        const years = Math.max(0, (g.targetYear ?? g.createdAt.getUTCFullYear() + g.years) - year);
+        const years = Math.max(0, g.targetYear - year);
         return { goalId: String(g.id), name: g.name, years, modelPortfolio: modelPortfolio(rules, row.tier, years, row.composure) };
       }),
     },
@@ -69,15 +70,15 @@ async function save(deps: Deps, id: Identity, version: number, answers: Answers)
   const result = assess(rules, answers);
   const now = deps.now();
   await deps.db.transaction(async (tx) => {
-    await tx.insert(riskProfiles).values({
+    const [saved] = await tx.insert(riskProfiles).values({
       investorId: id.investorId,
       ...result,
       responsesJson: answers,
       version,
       expiresAt: istMidnight(addMonths(istDate(now), rules.validMonths)),
       createdAt: now,
-    });
-    await audit(tx, id, "RISK_PROFILE_SAVED", "risk_profiles", id.investorId, { ...result, version, answers });
+    }).returning({ id: riskProfiles.id });
+    await audit(tx, id, "RISK_PROFILE_SAVED", "RISK_PROFILE", saved.id, { ...result, version, answers });
   });
   return current(deps, id);
 }

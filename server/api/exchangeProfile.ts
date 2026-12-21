@@ -150,7 +150,7 @@ async function save(deps: Deps, id: Identity, b: z.infer<typeof input>) {
     if (existing) await tx.update(investorExchangeProfiles).set(values).where(eq(investorExchangeProfiles.id, existing.id));
     else await tx.insert(investorExchangeProfiles).values({ investorId: id.investorId, ...values });
     await tx.update(investorProfiles).set({ pepFlag: b.pepStatus !== "NO" }).where(eq(investorProfiles.id, id.investorId));
-    await audit(tx, id, "EXCHANGE_PROFILE_SAVED", "investor_exchange_profiles", id.investorId, { occupation: b.occupation, incomeSlab: b.incomeSlab, pepStatus: b.pepStatus, stateCode: b.stateCode });
+    await audit(tx, id, "EXCHANGE_PROFILE_SAVED", "INVESTOR_PROFILE", id.investorId, { occupation: b.occupation, incomeSlab: b.incomeSlab, pepStatus: b.pepStatus, stateCode: b.stateCode });
   }).catch((err) => {
     if (isDuplicate(err)) throw invalid("Your details are being saved. Try again.");
     throw err;

@@ -1,7 +1,7 @@
 // Made-up numbers for what AMFI does not publish, and the price history the mock orders use.
 // The same fund always gets the same numbers.
 import { eq } from "drizzle-orm";
-import { amcs, benchmarkIndexValues, schemeCommissionRates, schemes } from "../../drizzle/schema";
+import { amcs, benchmarkIndexValues, schemeBenchmarks, schemeCommissionRates, schemes } from "../../drizzle/schema";
 import type { NavPoint, Scheme } from "../../shared/mf/types";
 import { addDays, addMonths } from "../api/dates";
 import type { Db } from "../api/db";
@@ -64,7 +64,6 @@ function detailsOf(s: Scheme, today: string, open: boolean) {
   const r = random(`details:${s.code}`);
   const kind = kindOf(s);
   const p = PROFILE[kind];
-  const benchmarkCode = benchmarkOf(s, kind);
   // AMFI gives out codes in order: roughly 100000 in 2003 to 154000 in 2026.
   const age = Math.min(1, Math.max(0, (Number(s.code.replace(/\D/g, "")) - 100_000) / 54_000));
   const inception = addDays("2003-01-01", Math.round(age * 8200) + Math.floor(r() * 90));
@@ -75,8 +74,6 @@ function detailsOf(s: Scheme, today: string, open: boolean) {
     aumCrore: (100 * Math.pow(500, r())).toFixed(2),
     minSipAmount: [100, 500, 500, 1000][Math.floor(r() * 4)].toFixed(2),
     minLumpsumAmount: [100, 500, 1000, 5000][Math.floor(r() * 4)].toFixed(2),
-    benchmarkCode,
-    benchmarkName: `${BENCHMARKS[benchmarkCode]} (sample)`,
     fundManager: `${MANAGERS[Math.floor(r() * MANAGERS.length)]} (sample)`,
     inceptionDate: inception < today ? inception : addMonths(today, -12),
     exitLoad: p.exitLoad,
@@ -94,6 +91,8 @@ export async function fillMarket(db: Db, list: Scheme[], open: Set<string>, toda
     for (const s of list) {
       const row = await schemeRow(tx, s.code);
       await tx.update(schemes).set(detailsOf(s, today, open.has(s.code))).where(eq(schemes.id, row.id));
+      const code = benchmarkOf(s, kindOf(s));
+      await tx.insert(schemeBenchmarks).values({ schemeId: row.id, code, name: `${BENCHMARKS[code]} (sample)` });
       const trail = between(random(`trail:${s.code}`)(), PROFILE[kindOf(s)].trail);
       await tx.insert(schemeCommissionRates).values({ schemeId: row.id, trailPct: trail.toFixed(3), effectiveFrom: addMonths(today, -60) });
     }

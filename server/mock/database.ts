@@ -1,10 +1,10 @@
 // The mock data has a database of its own, so made-up records can never end up among real ones.
 import fs from "node:fs";
 import path from "node:path";
-import { getTableColumns, gt, is } from "drizzle-orm";
-import { PgTable, type PgColumn } from "drizzle-orm/pg-core";
-import * as schema from "../../drizzle/schema";
-import type { Db } from "../api/db";
+import { getTableName, sql } from "drizzle-orm";
+import type { PgTable } from "drizzle-orm/pg-core";
+import { amcs, schemeCategories, schemeReturns, schemes } from "../../drizzle/schema";
+import type { Db, Tx } from "../api/db";
 
 const DATA_DIR = path.resolve(process.cwd(), ".data");
 export const MOCK_OTP = "123456";
@@ -21,23 +21,54 @@ export function mockEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return { ...env, DATABASE_URL: url, FILE_STORE_DIR: path.join(DATA_DIR, "files-mock"), DEV_FIXED_OTP: env.DEV_FIXED_OTP || MOCK_OTP };
 }
 
-const tables = Object.values(schema).filter((t) => is(t, PgTable)) as PgTable[];
-
-/** Empties the database. Fund returns stay: they are real market data and slow to collect. */
-export async function clearAll(db: Db): Promise<void> {
-  for (const t of tables) if (t !== schema.schemeReturns) await db.delete(t);
+/**
+ * Changes rows without the database's own rules about history: it keeps old versions of some rows and
+ * never lets transactions be removed. Only for made-up data, and only a superuser can do it.
+ */
+async function rewrite(db: Db, work: (tx: Tx) => Promise<void>): Promise<void> {
+  await db.transaction(async (tx) => {
+    await tx.execute(sql`set local session_replication_role = replica`);
+    await work(tx);
+  });
 }
 
-/** Columns the database fills with the current time, such as `created_at`. */
-const stamps = tables.flatMap((table) =>
-  (Object.entries(getTableColumns(table)) as [string, PgColumn][]).filter(([, c]) => c.getSQLType().startsWith("timestamp") && c.hasDefault).map(([key, column]) => ({ table, key, column })),
-);
-// Drizzle sets `updated_at` whenever a row changes, so it goes last.
-stamps.sort((a, b) => Number(a.key === "updatedAt") - Number(b.key === "updatedAt"));
+// Fund returns stay, with the funds they belong to: they are real market data and slow to collect.
+const KEPT: string[] = [amcs, schemeCategories, schemes, schemeReturns].map(getTableName);
+
+/** Empties the database. */
+export async function clearAll(db: Db): Promise<void> {
+  const found = (await db.execute(sql`select tablename from pg_tables where schemaname = 'public'`)) as unknown as { rows: { tablename: string }[] };
+  const names = found.rows.map((r) => r.tablename).filter((t) => !KEPT.includes(t));
+  await rewrite(db, async (tx) => void (await tx.execute(sql`truncate ${sql.join(names.map((n) => sql.identifier(n)), sql`, `)}`)));
+}
+
+type Stamps = Map<string, string[]>;
+const known = new WeakMap<Db, Stamps>();
+
+/** Per table, the columns the database fills with the current time, such as cre_ts. History tables have copies of them. */
+async function stampsOf(db: Db): Promise<Stamps> {
+  const there = known.get(db);
+  if (there) return there;
+  const found = (await db.execute(sql`
+    select table_name as t, column_name as c from information_schema.columns
+    where table_schema = 'public' and data_type = 'timestamp with time zone'
+      and (column_default is not null or (table_name like '%\\_hist' and column_name in ('cre_ts', 'updt_ts', 'chg_ts')))`)) as unknown as { rows: { t: string; c: string }[] };
+  const stamps: Stamps = new Map();
+  for (const { t, c } of found.rows) stamps.set(t, [...(stamps.get(t) ?? []), c]);
+  known.set(db, stamps);
+  return stamps;
+}
 
 /** Moves the time of rows written since `since` to the simulated time. */
 export async function backdate(db: Db, since: Date, to: Date, only?: PgTable[]): Promise<void> {
-  for (const { table, key, column } of stamps) {
-    if (!only || only.includes(table)) await db.update(table).set({ [key]: to }).where(gt(column, since));
-  }
+  const stamps = await stampsOf(db);
+  const wanted = only?.flatMap((t) => [getTableName(t), `${getTableName(t)}_hist`]);
+  await rewrite(db, async (tx) => {
+    for (const [table, columns] of stamps) {
+      if (wanted && !wanted.includes(table)) continue;
+      const late = columns.map((c) => sql`${sql.identifier(c)} > ${since.toISOString()}::timestamptz`);
+      const moved = columns.map((c, i) => sql`${sql.identifier(c)} = case when ${late[i]} then ${to.toISOString()}::timestamptz else ${sql.identifier(c)} end`);
+      await tx.execute(sql`update ${sql.identifier(table)} set ${sql.join(moved, sql`, `)} where ${sql.join(late, sql` or `)}`);
+    }
+  });
 }

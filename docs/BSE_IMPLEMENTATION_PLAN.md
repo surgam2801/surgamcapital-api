@@ -31,7 +31,7 @@ index.ts       the only file layer 1 imports: createBseClient(config)
 - Idempotent by construction: every outgoing call has a stable reference stored **before** the call (outbox row). Re-running a job never duplicates anything.
 - Secrets only from environment (`BSE_MEMBER_CODE`, `BSE_USER_ID`, `BSE_PASSWORD`, `BSE_API_KEY`, `BSE_BASE_URL`); never committed, logged or sent to the app. PAN and account numbers are decrypted only at the moment of building a request and never logged.
 - Every BSE request/response is stored encrypted in `bse_requests` (INT-001), with sensitive fields redacted in logs.
-- Migrations: one new numbered migration per phase (after `0003`), written with Drizzle and checked on a Postgres server, not only PGlite.
+- Tables: one new numbered migration per phase in `surgamcapital-db/postgres/migration`, then `drizzle/schema.ts` here; checked on a Postgres server, not only PGlite.
 - Jobs follow the `jobs.ts` pattern: DB lock, safe to run twice, errors logged per item and never stop the loop.
 - Config toggles, not code branches: `BSE_ENABLED`, UAT vs live by base URL. Mocks stay for tests only.
 
@@ -56,11 +56,11 @@ Built: `BSE_MODE=sandbox` (a wire-accurate stand-in for BSE's network, dev-only)
 Exit: credentials in a local `.env`, decisions recorded as short ADR notes in `docs/`.
 
 ### Phase 1: Foundation (no user-visible change) — BUILT, awaiting UAT run
-Built in `server/bse/` (config, errors, redact, soap, http, session, index), `server/api/providers/bse.ts` + `bseRecorder.ts`, table `bse_requests` (migration `0006`), a 30-minute `bse ping` job, and tests in `tests/bse/`. Order-entry and file-upload logins follow the spec samples; run `tests/bse/uat.contract.test.ts` with real UAT credentials to confirm.
+Built in `server/bse/` (config, errors, redact, soap, http, session, index), `server/api/providers/bse.ts` + `bseRecorder.ts`, table `bse_rqst` (in `surgamcapital-db`), a 30-minute `bse ping` job, and tests in `tests/bse/`. Order-entry and file-upload logins follow the spec samples; run `tests/bse/uat.contract.test.ts` with real UAT credentials to confirm.
 - `server/bse/` config, session manager, http wrapper, SOAP builder, error model, outbox table `bse_requests`.
 - `ping` job: login, get a token, log out of nothing, report success (proves credentials and clock).
 - Tests: session cache and expiry, single-flight login, lockout protection, redaction, timeout = UNKNOWN_OUTCOME.
-- Migration `0004`: `bse_requests`.
+- Table `bse_rqst` in `surgamcapital-db`.
 Exit: UAT login works from the running API; no order logic yet.
 
 ### Phase 2: Reference data and scheme master

@@ -1,12 +1,12 @@
-import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { Router } from "express";
 import { z } from "zod";
-import { goalPlanLines, investmentGoals, orderBaskets, orders, recurringPlans, riskProfiles, schemes, transactions } from "../../drizzle/schema";
+import { goalPlanLines, investmentGoals, orderBaskets, recurringPlans, riskProfiles, schemes } from "../../drizzle/schema";
 import { sipForTarget } from "../../shared/mf/calc";
 import { getScheme } from "../mf/amfi";
 import { me, requireAuth, type Identity } from "./auth";
 import { istDate } from "./dates";
-import { insertId } from "./db";
+import { affected, insertId } from "./db";
 import type { Deps } from "./deps";
 import { assetClass } from "./fundData";
 import { ApiError, handle, idParam, invalid, notFound, parse } from "./http";
@@ -14,9 +14,13 @@ import { draftProposal } from "./proposal";
 import { activeRules, modelPortfolio, rulesOf } from "./riskRules";
 import { loadHeld } from "./portfolio";
 import { round2 } from "./positions";
-import { instalmentAmount } from "./sips";
+import { nextAmount } from "./sips";
 
 type GoalRow = typeof investmentGoals.$inferSelect;
+
+/** The investor's goals, without those they removed. */
+export const openGoals = (investorId: number, goalId?: number) =>
+  and(eq(investmentGoals.investorId, investorId), ne(investmentGoals.status, "CLOSED"), goalId === undefined ? undefined : eq(investmentGoals.id, goalId));
 
 const money = z.number().min(0).max(1e11);
 const goalInput = z.object({
@@ -44,13 +48,13 @@ async function views(deps: Deps, id: Identity, rows: GoalRow[]) {
       id: String(g.id),
       name: g.name,
       goalType: g.kind,
-      targetYear: g.targetYear ?? g.createdAt.getUTCFullYear() + g.years,
-      targetAmount: Number(g.targetAmount ?? g.targetToday),
+      targetYear: g.targetYear,
+      targetAmount: Number(g.targetAmount),
       savedAmount: round2(saved),
-      monthlySip: sips.filter((p) => p.goalId === g.id).reduce((n, p) => n + instalmentAmount(p, istDate(p.nextRunDate)), 0),
+      monthlySip: sips.filter((p) => p.goalId === g.id).reduce((n, p) => n + nextAmount(p), 0),
       requiredMonthlySip: Number(g.requiredMonthlySip ?? 0),
-      targetToday: Number(g.targetToday),
-      years: g.years,
+      targetToday: Number(g.targetToday ?? g.targetAmount),
+      years: g.years ?? Math.max(0, g.targetYear - g.createdAt.getUTCFullYear()),
       inflationPct: Number(g.inflationPct),
       returnPct: Number(g.returnPct),
     };
@@ -83,7 +87,7 @@ async function create(deps: Deps, id: Identity, input: z.infer<typeof goalInput>
 
 /** The funds an advisor chose for this goal. Empty until they do: we never pick funds ourselves. */
 async function plan(deps: Deps, id: Identity, goalId: number) {
-  const [goal] = await deps.db.select({ id: investmentGoals.id }).from(investmentGoals).where(and(eq(investmentGoals.id, goalId), eq(investmentGoals.investorId, id.investorId)));
+  const [goal] = await deps.db.select({ id: investmentGoals.id }).from(investmentGoals).where(openGoals(id.investorId, goalId));
   if (!goal) throw notFound("That goal");
   const rows = await deps.db
     .select({ line: goalPlanLines, scheme: schemes })
@@ -105,7 +109,7 @@ async function plan(deps: Deps, id: Identity, goalId: number) {
  * so it follows the goal, the money already saved and the profile.
  */
 async function proposal(deps: Deps, id: Identity, goalId: number) {
-  const rows = await deps.db.select().from(investmentGoals).where(and(eq(investmentGoals.id, goalId), eq(investmentGoals.investorId, id.investorId)));
+  const rows = await deps.db.select().from(investmentGoals).where(openGoals(id.investorId, goalId));
   if (!rows.length) throw notFound("That goal");
   const [profile] = await deps.db.select().from(riskProfiles).where(eq(riskProfiles.investorId, id.investorId)).orderBy(desc(riskProfiles.id)).limit(1);
   if (!profile) throw new ApiError(409, "RISK_PROFILE_NEEDED", "Answer the risk questionnaire first, so we know which mix suits you.");
@@ -133,14 +137,16 @@ async function proposal(deps: Deps, id: Identity, goalId: number) {
   };
 }
 
-/** Removes the goal. Money invested for it stays invested, just no longer linked to a goal. */
+/**
+ * Closes the goal, which removes it from the app. Money invested for it stays invested, just no longer
+ * for a goal. The row stays: past transactions, which are never changed, name it.
+ */
 async function remove(deps: Deps, id: Identity, goalId: number) {
-  const [goal] = await deps.db.select({ id: investmentGoals.id }).from(investmentGoals).where(and(eq(investmentGoals.id, goalId), eq(investmentGoals.investorId, id.investorId)));
-  if (!goal) throw notFound("That goal");
   await deps.db.transaction(async (tx) => {
-    for (const table of [orderBaskets, orders, recurringPlans, transactions]) await tx.update(table).set({ goalId: null }).where(eq(table.goalId, goalId));
-    await tx.delete(goalPlanLines).where(eq(goalPlanLines.goalId, goalId));
-    await tx.delete(investmentGoals).where(eq(investmentGoals.id, goalId));
+    const closed = await tx.update(investmentGoals).set({ status: "CLOSED" }).where(openGoals(id.investorId, goalId));
+    if (affected(closed) !== 1) throw notFound("That goal");
+    for (const table of [orderBaskets, recurringPlans]) await tx.update(table).set({ goalId: null }).where(eq(table.goalId, goalId));
+    await tx.update(goalPlanLines).set({ validTo: sql`greatest(${goalPlanLines.validFrom}, ${istDate(deps.now())}::date)` }).where(and(eq(goalPlanLines.goalId, goalId), isNull(goalPlanLines.validTo)));
   });
   return { deleted: true };
 }
@@ -148,7 +154,7 @@ async function remove(deps: Deps, id: Identity, goalId: number) {
 export function goalsRouter(deps: Deps): Router {
   const r = Router();
   r.use(requireAuth(deps));
-  r.get("/", handle(async (req) => views(deps, me(req), await deps.db.select().from(investmentGoals).where(eq(investmentGoals.investorId, me(req).investorId)).orderBy(asc(investmentGoals.id)))));
+  r.get("/", handle(async (req) => views(deps, me(req), await deps.db.select().from(investmentGoals).where(openGoals(me(req).investorId)).orderBy(asc(investmentGoals.id)))));
   r.post("/", handle(async (req) => create(deps, me(req), parse(goalInput, req.body)), 201));
   r.delete("/:id", handle(async (req) => remove(deps, me(req), idParam(req, "That goal"))));
   r.get("/:id/plan", handle(async (req) => plan(deps, me(req), idParam(req, "That goal"))));

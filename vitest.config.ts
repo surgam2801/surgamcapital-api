@@ -4,7 +4,8 @@ export default defineConfig({
   test: {
     testTimeout: 30_000, // password hashing is slow on purpose
     hookTimeout: 60_000,
-    // Test files share one database when TEST_DATABASE_URL is set.
-    fileParallelism: !process.env.TEST_DATABASE_URL,
+    // Every harness has a database of its own, also on a real server. Each one needs a few hundred MB.
+    maxWorkers: 4,
+    minWorkers: 1,
   },
 });

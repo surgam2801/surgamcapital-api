@@ -53,7 +53,7 @@ async function statement(deps: Deps, investorId: number, fy: ReturnType<typeof f
     .from(transactions)
     .innerJoin(schemes, eq(schemes.id, transactions.schemeId))
     .innerJoin(folios, eq(folios.id, transactions.folioId))
-    .where(and(eq(transactions.investorId, investorId), gte(transactions.tradeDate, fy.from), lte(transactions.tradeDate, fy.to)))
+    .where(and(eq(folios.investorId, investorId), gte(transactions.tradeDate, fy.from), lte(transactions.tradeDate, fy.to)))
     .orderBy(transactions.tradeDate, transactions.id);
   return toCsv([
     [`Transactions, financial year ${fy.label}`],

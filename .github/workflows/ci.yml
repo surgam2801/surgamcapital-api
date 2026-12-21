@@ -27,6 +27,15 @@ jobs:
           --health-retries 30
     steps:
       - uses: actions/checkout@v4
+      # The tables. A branch of the same name is used when there is one, so a change to both can be tested together.
+      - name: Get surgamcapital-db
+        env:
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          url="https://github.com/surgam2801/surgamcapital-db.git"
+          git clone --depth 1 --branch "$BRANCH" "$url" "$RUNNER_TEMP/surgamcapital-db" 2>/dev/null \
+            || git clone --depth 1 "$url" "$RUNNER_TEMP/surgamcapital-db"
+          echo "DB_REPO_DIR=$RUNNER_TEMP/surgamcapital-db" >> "$GITHUB_ENV"
       - uses: pnpm/action-setup@v4
         with:
           version: 10
@@ -35,23 +44,11 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: Migrations match the schema
-        run: |
-          pnpm exec drizzle-kit check
-          pnpm exec drizzle-kit generate --name ci_drift_check
-          if [ -n "$(git status --porcelain drizzle/migrations)" ]; then
-            echo "drizzle/schema.ts has changes with no migration. Run: pnpm db:generate --name <what_changed>"
-            git status --porcelain drizzle/migrations
-            exit 1
-          fi
       - name: Tests on PGlite
         run: pnpm test
       - name: Tests on Postgres 18
         run: pnpm test:pg
-      - name: Production migrator applies the migrations
-        env:
-          DATABASE_URL: postgres://surgam:surgam@localhost:5432/surgam_test
+      - name: Types and production build
         run: |
+          pnpm check
           pnpm build
-          psql "$DATABASE_URL" -c "drop schema if exists public cascade; drop schema if exists drizzle cascade; create schema public;"
-          node dist/migrate.js

@@ -102,5 +102,5 @@ Outputs:
     Description: Base URL for the apps (VITE_API_BASE_URL on web, API_BASE_URL on mobile)
     Value: !Sub "https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com"
   JobsFunctionName:
-    Description: Invoke with {"job":"migrate"} after each deploy, before the new code takes traffic
+    Description: Runs the scheduled jobs. Invoke by hand with, for example, {"job":"main"}
     Value: !Ref JobsFunction

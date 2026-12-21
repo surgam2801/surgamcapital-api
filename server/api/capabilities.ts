@@ -4,7 +4,7 @@
 import type { Deps } from "./deps";
 import type { Providers } from "./providers/types";
 
-export type MandateType = "UPI_AUTOPAY" | "E_NACH";
+export type MandateType = "UPI_AUTOPAY" | "ENACH";
 
 export type SipCapabilities = {
   /** Yearly increase of the instalment */
@@ -30,7 +30,7 @@ export const DEFAULT_CAPABILITIES: Capabilities = {
   requiresClientProfile: false,
   paymentAfterOrder: false,
   sip: { stepUp: true, pauseUntilDate: true, pauseByCount: true, resume: true },
-  mandateTypes: ["UPI_AUTOPAY", "E_NACH"],
+  mandateTypes: ["UPI_AUTOPAY", "ENACH"],
 };
 
 /** What BSE StAR MF offers, from the web services spec v3.5 (see docs/BSE_STAR_MF_INTEGRATION_MAP.md). */
@@ -38,7 +38,7 @@ export const BSE_CAPABILITIES: Capabilities = {
   requiresClientProfile: true,
   paymentAfterOrder: true,
   sip: { stepUp: false, pauseUntilDate: false, pauseByCount: true, resume: false },
-  mandateTypes: ["E_NACH"],
+  mandateTypes: ["ENACH"],
 };
 
 export type CapabilityOverrides = Partial<Omit<Capabilities, "sip">> & { sip?: Partial<SipCapabilities> };

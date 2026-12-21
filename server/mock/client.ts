@@ -21,6 +21,9 @@ export async function openApi(deps: Deps, funds: Partial<Record<Slot, Scheme>>) 
   const server = await new Promise<Server>((resolve) => {
     const s = app.listen(0, "127.0.0.1", () => resolve(s));
   });
+  // Between two calls the jobs can keep this process busy for longer than the usual 5 seconds. A connection
+  // closed for being idle in that time makes the next call fail.
+  server.keepAliveTimeout = 600_000;
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/v1`;
   const otp = MOCK_OTP;
 

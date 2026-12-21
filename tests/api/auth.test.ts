@@ -85,8 +85,8 @@ describe("sign-in", () => {
   it("stores neither the password nor the code in readable form", async () => {
     await signUp(h, "secret1");
     await login("secret1");
-    const [cred] = await h.deps.db.select().from(userCredentials).where(eq(userCredentials.username, "secret1"));
-    expect(cred.passwordHash).toMatch(/^scrypt\$/);
+    const [cred] = await h.deps.db.select().from(userCredentials).innerJoin(users, eq(users.id, userCredentials.userId)).where(eq(users.username, "secret1"));
+    expect(cred.usr_cred.passwordHash).toMatch(/^scrypt\$/);
     const all = JSON.stringify(await h.deps.db.select().from(otpChallenges));
     expect(all).not.toContain(h.lastOtp());
     expect(all).not.toContain("secret1@example.com");
@@ -161,9 +161,9 @@ describe("sessions", () => {
     expect((await h.call("GET", "/investors/me", { token: u.token })).status).toBe(401);
   });
 
-  it("refuses a blocked account", async () => {
+  it("refuses a disabled account", async () => {
     const u = await signUp(h, "blocked1");
-    await h.deps.db.update(users).set({ status: "BLOCKED" }).where(eq(users.mobile, u.mobile));
+    await h.deps.db.update(users).set({ status: "DISABLED" }).where(eq(users.mobile, u.mobile));
     expect((await h.call("GET", "/investors/me", { token: u.token })).status).toBe(401);
     expect((await login("blocked1")).body.error.code).toBe("INVALID_CREDENTIALS");
   });

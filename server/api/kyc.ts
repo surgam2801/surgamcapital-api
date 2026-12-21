@@ -1,8 +1,8 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import { Router, type Request } from "express";
 import multer from "multer";
 import { z } from "zod";
-import { dpdpConsentStore, investorProfiles, kycApplications, kycStatusHistory, users } from "../../drizzle/schema";
+import { dpdpConsentStore, investorProfiles, kycApplications, kycDocuments, kycStatusHistory, users } from "../../drizzle/schema";
 import { audit, requestInfo, type RequestInfo } from "./audit";
 import { me, requireAuth, type Identity } from "./auth";
 import { decryptText, encryptText, keyedHash, maskPan, reference, sha256, uuid } from "./crypto";
@@ -36,25 +36,35 @@ function view(deps: Deps, a: Application) {
 
 async function load(db: Conn, where: { id: number; userId: number } | { userId: number }): Promise<Application | null> {
   const mine = eq(kycApplications.userId, where.userId);
-  const [row] = await db.select().from(kycApplications).where("id" in where ? and(mine, eq(kycApplications.id, where.id)) : mine);
+  const [row] = await db.select().from(kycApplications).where("id" in where ? and(mine, eq(kycApplications.id, where.id)) : mine).orderBy(desc(kycApplications.id)).limit(1);
   return row ?? null;
 }
 
 const wrongStep = () => new ApiError(409, "INVALID_STATE", "This step is not available right now. Go back to KYC and continue from there.");
 
+/** Where the whole application stands, kept next to the KYC step. */
+const stageOf = (s: Status): Application["stage"] => (s === "COMPLETED" ? "APPROVED" : s === "REJECTED" ? "REJECTED" : s === "UNDER_REVIEW" ? "SUBMITTED" : "DRAFT");
+
 /** Moves the application on only if nobody else moved it first. */
 async function move(db: Conn, a: Application, to: Status, set: Partial<typeof kycApplications.$inferInsert> = {}, reason?: string): Promise<Application> {
-  const res = await db.update(kycApplications).set({ ...set, status: to }).where(and(eq(kycApplications.id, a.id), eq(kycApplications.status, a.status)));
+  const res = await db.update(kycApplications).set({ ...set, status: to, stage: stageOf(to) }).where(and(eq(kycApplications.id, a.id), eq(kycApplications.status, a.status)));
   if (affected(res) !== 1) throw wrongStep();
   if (a.status !== to) await db.insert(kycStatusHistory).values({ applicationId: a.id, fromStatus: a.status, toStatus: to, reason: reason ?? null });
-  return (await load(db, { userId: a.userId }))!;
+  return (await load(db, { id: a.id, userId: a.userId }))!;
 }
 
 async function startOrResume(deps: Deps, id: Identity): Promise<Application> {
-  let a = await load(deps.db, id);
+  let a = await load(deps.db, { userId: id.userId });
   if (!a) {
-    await deps.db.insert(kycApplications).values({ reference: reference("SC-KYC"), userId: id.userId }).onConflictDoNothing();
-    a = (await load(deps.db, id))!;
+    a = await deps.db.transaction(async (tx) => {
+      // One at a time per investor, so a double tap does not start two applications.
+      await tx.select({ id: investorProfiles.id }).from(investorProfiles).where(eq(investorProfiles.id, id.investorId)).for("update");
+      const mine = { userId: id.userId };
+      const there = await load(tx, mine);
+      if (there) return there;
+      await tx.insert(kycApplications).values({ reference: reference("SC-KYC"), userId: id.userId });
+      return (await load(tx, mine))!;
+    });
   }
   return a.status === "UNDER_REVIEW" ? checkReview(deps, a) : a;
 }
@@ -73,7 +83,7 @@ async function start(deps: Deps, id: Identity, a: Application, input: z.infer<ty
   const [taken] = await deps.db.select({ userId: investorProfiles.userId }).from(investorProfiles).where(eq(investorProfiles.panHash, panHash));
   if (taken && taken.userId !== id.userId) throw panTaken();
 
-  await deps.db.insert(dpdpConsentStore).values({ userId: id.userId, purpose: "KYC_VERIFICATION", consentGiven: true, version: CONSENT_VERSION, ipAddress: info.ip ?? null, userAgent: info.userAgent ?? null });
+  await deps.db.insert(dpdpConsentStore).values({ userId: id.userId, purpose: "KYC_VERIFICATION", consentGiven: true, givenAt: deps.now(), version: CONSENT_VERSION, ipAddress: info.ip ?? null, userAgent: info.userAgent ?? null });
   const [user] = await deps.db.select({ mobile: users.mobile }).from(users).where(eq(users.id, id.userId));
   const common = {
     panEncrypted: encryptText(deps.config.encryptionKey, input.pan, panContext(a.id)),
@@ -103,21 +113,18 @@ async function complete(deps: Deps, a: Application, set: Partial<typeof kycAppli
       const done = await move(tx, a, "COMPLETED", { ...set, decidedAt: deps.now() }, reason);
       const details = view(deps, done).details;
       if (!details || !done.panEncrypted) throw new Error("KYC finished without identity details");
-      const [investor] = await tx.select({ id: investorProfiles.id }).from(investorProfiles).where(eq(investorProfiles.userId, a.userId));
-      const pan = decryptText(deps.config.encryptionKey, done.panEncrypted, panContext(a.id));
       await tx
         .update(investorProfiles)
         .set({
-          panNumberEncrypted: encryptText(deps.config.encryptionKey, pan, `investor-pan:${investor.id}`),
-          panNumberMasked: done.panMasked,
+          fullName: details.fullName,
           panHash: done.panHash,
           kraStatus: "VALIDATED",
           dateOfBirth: details.dateOfBirth,
           gender: details.gender,
         })
-        .where(eq(investorProfiles.id, investor.id));
+        .where(eq(investorProfiles.userId, a.userId));
       await tx.update(users).set({ name: details.fullName }).where(eq(users.id, a.userId));
-      await audit(tx, { userId: a.userId, role: "INVESTOR" }, "KYC_COMPLETED", "kyc_applications", a.id, { reason });
+      await audit(tx, { userId: a.userId, role: "INVESTOR" }, "KYC_COMPLETED", "ONBOARDING_APPLICATION", a.id, { reason });
       return done;
     });
   } catch (err) {
@@ -152,10 +159,15 @@ async function selfie(deps: Deps, a: Application, photo: Buffer | undefined): Pr
   if (!isJpeg(photo) && !isPng(photo)) throw invalid("The photo must be a JPEG or PNG image.");
   const match = await deps.providers.kyc.matchFace(a.providerRef, photo);
   if (!match.matched) throw new ApiError(422, "FACE_NOT_MATCHED", "We could not match your photo. Try again in good light, facing the camera.");
-  const selfieKey = uuid();
-  await deps.providers.files.put(selfieKey, photo);
-  const next = await move(deps.db, a, "READY_TO_SUBMIT", { selfieKey, selfieSha256: sha256(photo), faceMatchScore: match.score.toFixed(2) });
-  if (a.selfieKey) await deps.providers.files.remove(a.selfieKey);
+  const fileKey = uuid();
+  await deps.providers.files.put(fileKey, photo);
+  const { next, replaced } = await deps.db.transaction(async (tx) => {
+    const moved = await move(tx, a, "READY_TO_SUBMIT");
+    const old = await tx.delete(kycDocuments).where(and(eq(kycDocuments.applicationId, a.id), eq(kycDocuments.type, "SELFIE"))).returning({ key: kycDocuments.fileKey });
+    await tx.insert(kycDocuments).values({ applicationId: a.id, type: "SELFIE", fileKey, sha256: sha256(photo), matchScore: match.score.toFixed(2) });
+    return { next: moved, replaced: old };
+  });
+  for (const { key } of replaced) await deps.providers.files.remove(key);
   return next;
 }
 
@@ -174,7 +186,7 @@ async function checkReview(deps: Deps, a: Application): Promise<Application> {
   } catch (err) {
     // The investor can still see "under review"; a webhook or the next refresh will catch up.
     console.error(`[api/v1] KYC status check failed: ${(err as Error).message}`);
-    return (await load(deps.db, a))!;
+    return (await load(deps.db, { id: a.id, userId: a.userId }))!;
   }
 }
 
@@ -186,7 +198,7 @@ async function decide(deps: Deps, a: Application, status: "APPROVED" | "REJECTED
 
 /** Called for KYC webhooks. A repeat after the decision does nothing. */
 export async function applyKycDecision(deps: Deps, providerRef: string, status: "APPROVED" | "REJECTED", reason?: string) {
-  const [a] = await deps.db.select().from(kycApplications).where(eq(kycApplications.providerRef, providerRef));
+  const [a] = await deps.db.select().from(kycApplications).where(eq(kycApplications.providerRef, providerRef)).orderBy(desc(kycApplications.id)).limit(1);
   if (!a) throw new Error("Unknown KYC reference");
   if (a.status === "UNDER_REVIEW") await decide(deps, a, status, reason);
 }

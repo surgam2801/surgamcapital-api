@@ -31,8 +31,7 @@ describe("lambda", () => {
     expect(signedOut.statusCode).toBe(401);
   }, 60_000);
 
-  it("runs migrations and named jobs, and refuses unknown ones", async () => {
-    await expect(lambda.jobs({ job: "migrate" })).resolves.toEqual({ job: "migrate", ran: true });
+  it("runs named jobs, and refuses unknown ones", async () => {
     await expect(lambda.jobs({ job: "bse-ping" })).resolves.toEqual({ job: "bse-ping", ran: true });
     await expect(lambda.jobs({ job: "nope" })).rejects.toThrow(/Unknown job/);
   }, 60_000);

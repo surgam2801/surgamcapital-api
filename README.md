@@ -22,14 +22,15 @@ They share the fund list and NAV history, but not investors: an account made in 
 | `router.ts` | tRPC routers: `mf.*`, `investor.*`, `orders.*`, `goals.*` |
 
 Shared maths and copy live in `shared/mf/` (also copied into the web app).
-`drizzle/` is a copy of the schema from `surgamcapital-db`; keep the two in sync.
+The database's tables belong to `surgamcapital-db`. `drizzle/schema.ts` only says which of its columns the code uses (see [Database](#database)).
 
 Payments are simulated and NFO listings are placeholders until a payment gateway, exchange
 (BSE StAR MF / NSE NMF) and NFO feed are connected.
 
 ## Getting started
 
-Needs Node 22.5 or later.
+Needs Node 22.5 or later, and a clone of `surgamcapital-db`, which holds the tables. It is found when it
+is next to this folder, or in a folder of its own next to this folder's parent; otherwise set `DB_REPO_DIR`.
 
 ```bash
 npm install
@@ -40,6 +41,9 @@ npm test
 npm run check     # type check
 ```
 
+To work with the shared sample data, create `surgam_dev` as described in `surgamcapital-db/postgres/README.md`
+and put `DATABASE_URL=postgres://postgres@localhost:5432/surgam_dev` in `.env`.
+
 With no `DATABASE_URL`, development uses [PGlite](https://pglite.dev), a real Postgres engine running
 inside Node, with its data in `.data/pglite`. Nothing to install; delete the folder to start again.
 
@@ -48,7 +52,7 @@ To use a real Postgres server instead (needs Docker):
 ```bash
 npm run db:up     # Postgres 18 on localhost:5432 (docker-compose.yml)
 # in .env: DATABASE_URL=postgres://surgam:surgam@localhost:5432/surgamcapital
-npm run dev       # migrations run by themselves in development
+npm run dev       # an empty development database gets its tables from surgamcapital-db
 npm run test:pg   # the tests on that server, in the surgam_test database
 ```
 
@@ -68,7 +72,7 @@ Verification codes are printed in the server console; set `DEV_FIXED_OTP` to alw
 | Command | Database | What is in it |
 | --- | --- | --- |
 | `npm run dev:mock` | `.data/pglite-mock`, or `MOCK_DATABASE_URL` | Sample investors, filled on first start (about a minute) |
-| `npm run dev` | `.data/pglite`, or `DATABASE_URL` | Only what people enter. No sample records |
+| `npm run dev` | `.data/pglite`, or `DATABASE_URL` | What people enter. With `surgam_dev`, also the sample data of `surgamcapital-db` |
 
 To switch, stop one command and start the other. The code, tables, API and payloads are the same; only
 the database differs, so mock records cannot get into the real one. The mock code (`server/mock/`) is
@@ -96,8 +100,11 @@ Every mock password is `Surgam@Mock123` and every verification code is `123456`.
 - **Made-up fund details.** AMFI does not publish expense ratio, riskometer, AUM, minimums, benchmark,
   fund manager or exit load. Mock mode fills them for every fund with `details_source = 'MOCK'`. The
   **numbers are not real**. Names and texts say "sample", but the API does not yet flag the numbers.
-- **Postgres server.** Set `MOCK_DATABASE_URL` to a Postgres database whose name contains "mock", and create
-  its tables first by running `npm run db:migrate` with `DATABASE_URL` set to that address.
+- **Postgres server.** Set `MOCK_DATABASE_URL` to an empty Postgres database whose name contains "mock". Its
+  tables are created at the first start. The user must be a superuser, because made-up history is written into
+  tables that normally refuse changes.
+- **An older `.data/pglite` or `.data/pglite-mock`** has this repository's former tables. The server says it does
+  not match; delete the folder and start again.
 - **Not filled:** compliance alerts, partner payouts, and Hindi or Marathi content. No app screen reads
   the first two.
 
@@ -274,17 +281,16 @@ If a required setting is missing, the server still starts, but `/api/v1` answers
 
 ## Database
 
-PostgreSQL 18 (AWS RDS for PostgreSQL in Mumbai, `ap-south-1`, is the planned host). `drizzle/schema.ts`
-describes 45 tables; enum columns are Postgres enum types and timestamps are `timestamptz` in UTC.
-After changing the schema:
+PostgreSQL 17 or later (AWS RDS for PostgreSQL in Mumbai, `ap-south-1`, is the planned host). **Every table is
+created by the files in `surgamcapital-db/postgres`, never from here.** `drizzle/schema.ts` gives the 67 tables
+the code uses readable names, and `drizzle/columns.ts` converts the few values that are stored differently (for
+example risk levels and masked PANs).
 
-```bash
-npm run db:generate -- --name what_changed   # writes the SQL in drizzle/migrations/
-npm run db:migrate                           # applies it to DATABASE_URL
-```
+To change a table: add a migration in `surgamcapital-db`, list it in its `postgres/create_tables.sql`, then change
+`drizzle/schema.ts`. `tests/api/databaseMatch.test.ts` fails when the two repositories disagree.
 
-CI fails if the schema changes without a migration. `0000_postgres_baseline` replaced the old MySQL
-migrations; no MySQL database was ever in production, so there is nothing to carry over.
+At start-up the server compares the two. In development an empty database gets its tables; any other database that
+misses something is refused, with the missing columns in the log. The API never changes existing tables.
 
 Tests run on PGlite by default. To run them on a server:
 
@@ -295,17 +301,9 @@ TEST_DATABASE_URL=postgres://surgam:surgam@localhost:5432/surgam_test npm run te
 
 ### Deploying
 
-Run the migrations once per deploy, before the new server starts. The built migrator needs no dev
-dependencies, only `dist/` and `drizzle/migrations/` next to it:
-
-```bash
-npm run build
-DATABASE_URL=... DATABASE_CA_FILE=... npm run migrate:prod
-```
-
-The server never changes the schema by itself in production. Run `migrate:prod` as the schema owner
-(`surgam_owner`) and the server as `surgam_app`, which can read and write rows but not change tables.
-`surgamcapital-db` sets up those users and has the RDS notes.
+Create or change the tables first, from `surgamcapital-db`, as `surgam_owner` (its README has the order). Then start
+the server as `surgam_app`, which can read and write rows but not change tables, confirmed transactions, the audit
+trail or the history.
 
 ## Build for production
 

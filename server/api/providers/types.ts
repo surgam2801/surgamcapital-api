@@ -26,13 +26,13 @@ export interface KycProvider {
 
 export interface BankProvider {
   /** Credits ₹1 and compares the account holder's name with the verified KYC name. */
-  verifyAccount(input: { accountNumber: string; ifsc: string; holderName: string }): Promise<{ status: "VERIFIED" | "FAILED" | "MISMATCH"; bankName: string; nameMatchScore: number | null }>;
+  verifyAccount(input: { accountNumber: string; ifsc: string; holderName: string }): Promise<{ status: "VERIFIED" | "FAILED"; bankName: string; nameMatchScore: number | null }>;
 }
 
 export interface MandateProvider {
   /** Mandate types this provider can register. Absent means both. */
-  readonly supportedTypes?: ReadonlyArray<"UPI_AUTOPAY" | "E_NACH">;
-  create(input: { reference: string; type: "UPI_AUTOPAY" | "E_NACH"; maxAmount: number }): Promise<{ providerRef: string; status: "PENDING" | "ACTIVE"; umrn?: string; authorisationUrl?: string }>;
+  readonly supportedTypes?: ReadonlyArray<"UPI_AUTOPAY" | "ENACH">;
+  create(input: { reference: string; type: "UPI_AUTOPAY" | "ENACH"; maxAmount: number }): Promise<{ providerRef: string; status: "PENDING" | "ACTIVE"; umrn?: string; authorisationUrl?: string }>;
 }
 
 export type PaymentResult = { status: "PENDING" | "SUCCESS" | "FAILED"; providerRef: string; paymentUrl?: string; reason?: string };

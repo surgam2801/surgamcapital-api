@@ -26,7 +26,7 @@ export type Harness = {
 };
 
 /**
- * A clean database for one harness, built from the migrations as a deployment would. On a real server
+ * A clean database for one harness, built from the surgamcapital-db files. On a real server
  * each harness gets a database of its own, named after TEST_DATABASE_URL's, so two harnesses open at
  * once (as in mockData.test.ts) never clear each other's rows. It is dropped again on close.
  */
@@ -61,8 +61,8 @@ export async function startApi(now = "2026-12-12T06:00:00Z"): Promise<Harness> {
     PUBLIC_BASE_URL: "http://localhost:3000",
     WEBHOOK_SECRET_ACME: "acme-secret",
   } as NodeJS.ProcessEnv);
-  const { db, migrate, close } = openDb(config.databaseUrl);
-  await migrate();
+  const { db, prepare, close } = openDb(config.databaseUrl);
+  await prepare();
   let clock = new Date(now);
   const sms: Harness["sms"] = [];
   const deps: Deps = { config, db, now: () => clock, providers: { ...createProviders(config), ...mockProviders({ now: () => clock }) } };

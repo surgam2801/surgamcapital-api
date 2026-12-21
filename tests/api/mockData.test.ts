@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { immutableAuditLogs, investorProfiles, jobLocks, orderBaskets, schemes, transactions, users } from "../../drizzle/schema";
+import { folios, immutableAuditLogs, jobLocks, kycApplications, orderBaskets, schemes, transactions, users } from "../../drizzle/schema";
 import { istDate } from "../../server/api/dates";
 import { MOCK_PASSWORD } from "../../server/mock/client";
 import { clearAll, mockEnv } from "../../server/mock/database";
@@ -122,11 +122,11 @@ describe("mock data behaves like real data", () => {
     const { items, currentValue } = await get("/portfolio/holdings");
     expect(items.length).toBeGreaterThan(5);
     expect(items.reduce((n: number, i: any) => n + i.value, 0)).toBeCloseTo(currentValue, 1);
-    const rows = await h.deps.db.select({ t: transactions, code: schemes.amfiCode }).from(transactions).innerJoin(schemes, eq(schemes.id, transactions.schemeId));
+    const rows = await h.deps.db.select({ t: transactions, investorId: folios.investorId, code: schemes.amfiCode }).from(transactions).innerJoin(folios, eq(folios.id, transactions.folioId)).innerJoin(schemes, eq(schemes.id, transactions.schemeId));
     for (const { t } of rows) expect(Math.abs(Number(t.units) * Number(t.nav) - Number(t.amount))).toBeLessThan(Number(t.nav) * 0.0001 + Number(t.units) * 0.0001 + 0.01); // stored to 4 decimals
     for (const i of items) {
       const d = await get(`/portfolio/holdings/${i.id}`);
-      const mine = rows.filter((r) => String(r.t.investorId) === i.memberId && r.code === i.schemeId);
+      const mine = rows.filter((r) => String(r.investorId) === i.memberId && r.code === i.schemeId);
       const units = mine.reduce((n, { t }) => n + (["REDEMPTION", "SWITCH_OUT"].includes(t.type) ? -1 : 1) * Number(t.units), 0);
       expect(d.units).toBeCloseTo(units, 3);
     }
@@ -145,9 +145,9 @@ describe("mock data behaves like real data", () => {
   });
 
   it("keeps private values encrypted or masked", async () => {
-    const [row] = await h.deps.db.select({ p: investorProfiles }).from(investorProfiles).innerJoin(users, eq(users.id, investorProfiles.userId)).where(eq(users.name, "Priya Nair"));
-    expect(row.p.panNumberMasked).toBe("******001Z");
-    expect(row.p.panNumberEncrypted).not.toContain("ZZZPN0001Z");
+    const [row] = await h.deps.db.select({ a: kycApplications }).from(kycApplications).innerJoin(users, eq(users.id, kycApplications.userId)).where(eq(users.name, "Priya Nair"));
+    expect(row.a.panMasked).toBe("******001Z");
+    expect(row.a.panEncrypted).not.toContain("ZZZPN0001Z");
   });
 
   it("lets the next order go through", async () => {

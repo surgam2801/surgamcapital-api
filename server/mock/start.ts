@@ -16,8 +16,9 @@ async function main() {
   const reset = process.argv.includes("--reset");
   Object.assign(process.env, mockEnv(process.env)); // before the server reads its settings
   const config = loadConfig();
-  const { db, close } = openDb(config.databaseUrl);
+  const { db, prepare, close } = openDb(config.databaseUrl);
   try {
+    await prepare();
     if (reset) await clearAll(db);
     const started = Date.now();
     if (await seed(config, db, { log })) log(`done in ${Math.round((Date.now() - started) / 1000)} s`);

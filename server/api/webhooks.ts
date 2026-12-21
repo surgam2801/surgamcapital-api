@@ -27,14 +27,14 @@ const reason = z.string().max(500).optional();
 const EVENTS = {
   "payment.succeeded": { schema: z.object({ reference: ref, amount: z.number().positive() }), apply: (deps: Deps, d: { reference: string; amount: number }) => applyPaymentResult(deps, d.reference, "SUCCESS", { amount: d.amount }) },
   "payment.failed": { schema: z.object({ reference: ref, reason }), apply: (deps: Deps, d: { reference: string; reason?: string }) => applyPaymentResult(deps, d.reference, "FAILED", { reason: d.reason }) },
-  "mandate.active": { schema: z.object({ providerRef: ref, umrn: z.string().max(64).optional() }), apply: (deps: Deps, d: { providerRef: string; umrn?: string }) => applyMandateResult(deps, d.providerRef, "ACTIVE", d.umrn) },
+  "mandate.active": { schema: z.object({ providerRef: ref, umrn: z.string().max(40).optional() }), apply: (deps: Deps, d: { providerRef: string; umrn?: string }) => applyMandateResult(deps, d.providerRef, "ACTIVE", d.umrn) },
   "mandate.rejected": { schema: z.object({ providerRef: ref }), apply: (deps: Deps, d: { providerRef: string }) => applyMandateResult(deps, d.providerRef, "REJECTED") },
   "mandate.cancelled": { schema: z.object({ providerRef: ref }), apply: (deps: Deps, d: { providerRef: string }) => applyMandateResult(deps, d.providerRef, "CANCELLED") },
   "order.rejected": { schema: z.object({ orderNumber: ref, reason: z.string().min(1).max(500) }), apply: (deps: Deps, d: { orderNumber: string; reason: string }) => applyRejection(deps, d.orderNumber, d.reason) },
   "order.allotted": {
     schema: z.object({
       orderNumber: ref,
-      folioNumber: z.string().min(1).max(64),
+      folioNumber: z.string().min(1).max(40),
       units: z.number().positive(),
       nav: z.number().positive(),
       amount: z.number().positive(),
@@ -78,7 +78,7 @@ async function receive(deps: Deps, req: Request) {
   const key = and(eq(providerEvents.provider, provider), eq(providerEvents.externalEventId, event.id));
   await deps.db
     .insert(providerEvents)
-    .values({ provider, externalEventId: event.id, eventType: event.type, payloadEncrypted: encryptText(deps.config.encryptionKey, body, `event:${provider}:${event.id}`) }).onConflictDoNothing();
+    .values({ provider, externalEventId: event.id, eventType: event.type, signatureValid: true, payloadJson: {}, payloadEncrypted: encryptText(deps.config.encryptionKey, body, `event:${provider}:${event.id}`) }).onConflictDoNothing();
   const [row] = await deps.db.select().from(providerEvents).where(key);
   if (row.processedAt) return { received: true, duplicate: true };
 
